@@ -1,0 +1,42 @@
+.TH COSMIC-EXT-JOTMARK 1
+.SH NAME
+cosmic-ext-jotmark \- notes app that keeps Markdown files, for the COSMIC desktop
+.SH SYNOPSIS
+.B cosmic-ext-jotmark
+[\fB\-\-vault\fR \fIFOLDER\fR]
+.br
+.B cosmic-ext-jotmark
+[\fB\-\-vault\fR \fIFOLDER\fR] \fBquick\-note\fR
+.br
+.B cosmic-ext-jotmark keys
+\fBinstall\fR [\fB\-\-replace\fR] | \fBremove\fR | \fBstatus\fR
+.br
+.B cosmic-ext-jotmark
+\fB\-\-version\fR | \fB\-\-help\fR
+.SH DESCRIPTION
+Shows and edits the Markdown files of a folder (an Obsidian-compatible vault). The folder is the one
+chosen in Settings, or \fI~/Notes\fR, made on first start. It can be synced with a WebDAV folder while
+the window is open.
+.TP
+\fB\-\-vault\fR \fIFOLDER\fR
+Open another folder for this run.
+.TP
+.B quick\-note
+Open a small window whose text is saved into the \fIQuick Notes\fR folder when it closes. Empty text saves nothing.
+.TP
+.B keys install
+Bind Super+Alt+N to Quick Note in COSMIC's custom shortcuts. A key in use is left alone unless
+\fB\-\-replace\fR is given.
+.TP
+.B keys remove
+Put the key back as it was before.
+.TP
+.B keys status
+Say what the key does.
+.SH FILES
+.TP
+.I ~/.local/share/io.github.prestonbrown.cosmic_ext_jotmark/sync/
+Sync state.
+.TP
+.I ~/.local/state/cosmic\-ext\-jotmark/
+The record for undoing the shortcut, and drafts of quick notes that are not saved yet.

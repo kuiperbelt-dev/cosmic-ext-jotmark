@@ -1,0 +1,34 @@
+//! A folder of Markdown files as a notes vault: reading, writing, searching and watching.
+//!
+//! No threads except the watcher's, and no user interface. Files are the only storage: a note's
+//! pinned flag and tags live in its frontmatter, and everything else in the frontmatter is kept
+//! byte for byte.
+
+pub mod attach;
+pub mod base;
+pub mod blocks;
+pub mod folders;
+pub mod frontmatter;
+pub mod group;
+pub mod keep;
+pub mod links;
+pub mod markdown;
+pub mod quick;
+pub mod rename;
+pub mod trash;
+pub mod vault;
+pub mod watch;
+
+pub use attach::Attachment;
+pub use base::{BaseStore, MemoryBase};
+pub use blocks::{Align, Block, Inline};
+pub use folders::{DeletedFolder, FolderError, FolderRow};
+pub use frontmatter::Document;
+pub use group::{Group, group_of};
+pub use markdown::{Checklist, Span, SpanKind};
+pub use rename::{LinkEdit, Rename};
+pub use trash::Trashed;
+pub use vault::{
+    Hit, Merger, Note, SaveOutcome, Scope, Vault, conflict_rel, file_stem_for, folder_of,
+    join_rel as vault_join, split_ext, unique_name, write_lock,
+};

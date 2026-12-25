@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<component type="desktop-application">
+  <id>io.github.prestonbrown.cosmic_ext_jotmark</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Jotmark</name>
+  <summary>Notes app that keeps Markdown files, for the COSMIC™ desktop</summary>
+
+  <developer id="io.github.prestonbrown">
+    <name>Preston Brown</name>
+  </developer>
+
+  <description>
+    <p>
+      Jotmark is a notes app. It keeps every note as a Markdown file in a folder that Obsidian can open as a vault.
+    </p>
+    <ul>
+      <li>Folders you can make, rename and rearrange, tags, pinned notes and search</li>
+      <li>Checklists, tables, pictures and links between notes</li>
+      <li>Quick Note for writing something down without opening the app</li>
+      <li>Import from a Google Keep export</li>
+      <li>Sync with a WebDAV folder on your own server, with conflicts kept for you to settle</li>
+    </ul>
+  </description>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>Folders, the note list and an open note</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-jotmark/main/docs/images/main.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Quick Note</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-jotmark/main/docs/images/quick-note.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A sync conflict</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-jotmark/main/docs/images/conflict.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Import from Google Keep</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-jotmark/main/docs/images/keep-import.png</image>
+    </screenshot>
+  </screenshots>
+
+  <launchable type="desktop-id">io.github.prestonbrown.cosmic_ext_jotmark.desktop</launchable>
+
+  <url type="homepage">https://github.com/prestonbrown/cosmic-ext-jotmark</url>
+
+  <content_rating type="oars-1.1"/>
+
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+
+  <provides>
+    <binary>cosmic-ext-jotmark</binary>
+  </provides>
+
+  <releases>
+    <release version="0.1.0" date="2026-12-25">
+      <description>
+        <p>First version.</p>
+      </description>
+    </release>
+  </releases>
+</component>

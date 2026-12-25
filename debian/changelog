@@ -1,0 +1,9 @@
+cosmic-ext-jotmark (0.1.0) unstable; urgency=medium
+
+  * First version: a notes app that keeps every note as a Markdown file in a
+    folder, with folders, pinned notes, checklists, tags, links between notes
+    and search.
+  * Make, rename, move and delete folders, and move notes between them.
+  * Quick Note, import from Google Keep, and sync with a WebDAV folder.
+
+ -- Preston Brown <7024735+prestonbrown@users.noreply.github.com>  Fri, 25 Dec 2026 12:00:00 -0500
