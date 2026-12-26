@@ -46,6 +46,9 @@ mod keep_import;
 mod ops;
 mod quick_key;
 mod rename_tags;
+mod sign_in;
+#[cfg(test)]
+mod sign_in_tests;
 mod sync_ops;
 #[cfg(test)]
 mod sync_tests;
@@ -61,6 +64,7 @@ pub use folders::{FolderEdit, FolderMsg, MenuTarget, MoveWhat, Moving, NoteDrag}
 pub use images::{ClipImage, paths_of_uri_list};
 pub use keep_import::{ImportMsg, ImportState};
 use ops::choose_vault;
+pub use sign_in::SignIn;
 pub use sync_ops::{Stop, SyncMsg, SyncUi};
 
 pub const DEFAULT_SIZE: (f32, f32) = (1100.0, 720.0);
@@ -364,7 +368,7 @@ pub(crate) fn terminated() -> Subscription<()> {
 }
 
 pub fn log(line: &str) {
-    eprintln!("{} {line}", crate::clock());
+    say!("{} {line}", crate::clock());
 }
 
 impl Application for App {
@@ -813,6 +817,7 @@ impl Application for App {
     fn dialog(&self) -> Option<Element<'_, Message>> {
         crate::panels::rename_dialog(self)
             .or_else(|| crate::panels::purge_dialog(self))
+            .or_else(|| crate::sync_view::sign_in_dialog(self))
             .or_else(|| crate::sync_view::ask_dialog(self))
             .or_else(|| crate::import_view::dialog(self))
             .or_else(|| crate::folder_view::move_dialog(self))

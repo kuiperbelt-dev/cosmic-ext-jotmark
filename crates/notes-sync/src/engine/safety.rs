@@ -442,13 +442,14 @@ impl<P: Provider> Engine<P> {
                     && (bases.contains_key(*n) || self.refused_this_run(n))
             });
             if there > 0 && lost {
+                let why = if names.iter().all(|n| nfc(n) == nfc(names[0])) {
+                    "another note has the same name written another way, and the server keeps one"
+                } else {
+                    "another note's name differs only in case, and the server keeps one"
+                };
                 for n in names {
                     if !report.failed.iter().any(|(q, _)| q == *n) {
-                        report.failed.push((
-                            (*n).clone(),
-                            "another note's name differs only in case, and the server keeps one"
-                                .into(),
-                        ));
+                        report.failed.push(((*n).clone(), why.into()));
                     }
                 }
             }

@@ -1,3 +1,12 @@
+cosmic-ext-jotmark (0.1.1) unstable; urgency=medium
+
+  * Connect to Nextcloud by its address, user name and an app password.
+  * Enter a changed app password with "Sign in…".
+  * Fix a way a newer change could be written over on Nextcloud.
+  * Clearer messages when sync cannot connect.
+
+ -- Preston Brown <7024735+prestonbrown@users.noreply.github.com>  Sat, 26 Dec 2026 12:00:00 -0500
+
 cosmic-ext-jotmark (0.1.0) unstable; urgency=medium
 
   * First version: a notes app that keeps every note as a Markdown file in a

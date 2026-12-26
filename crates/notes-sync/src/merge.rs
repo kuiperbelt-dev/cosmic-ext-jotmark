@@ -12,7 +12,7 @@
 //! write the other version to a conflict file and show the clash.
 
 use notes_core::Document;
-use notes_core::markdown::checklist_parts;
+use notes_core::markdown::{checklist_parts, plain};
 use similar::{Algorithm, DiffOp, capture_diff_slices};
 
 /// Where an output line came from.
@@ -133,21 +133,27 @@ impl Merge {
     }
 }
 
+/// The room for one line of the summary, in characters.
+const SUMMARY_CHARS: usize = 40;
+
+/// A changed line as a person reads it, cut between words.
 fn describe(line: &str) -> String {
-    let (text, checked) = match checklist_parts(line) {
-        Some((_, checked, text)) => (text, Some(checked)),
-        None => (line, None),
-    };
-    let plain: String = text
-        .trim()
-        .trim_start_matches(['#', '-', '*', '+', '>', ' '])
-        .chars()
-        .filter(|c| !matches!(c, '*' | '_' | '`' | '[' | ']'))
-        .take(40)
-        .collect();
-    match checked {
-        Some(true) => format!("{plain} checked"),
-        _ => plain,
+    let mut text = plain(line);
+    if let Some((cut, c)) = text.char_indices().nth(SUMMARY_CHARS) {
+        // A space right after the room means the last word fits whole.
+        let kept = &text[..cut];
+        let end = if c == ' ' {
+            cut
+        } else {
+            kept.rfind(' ').unwrap_or(cut)
+        };
+        text.truncate(end);
+        text.truncate(text.trim_end_matches([' ', ',', ':', ';']).len());
+        text.push('…');
+    }
+    match checklist_parts(line) {
+        Some((_, true, _)) => format!("{text} checked"),
+        _ => text,
     }
 }
 
@@ -658,5 +664,36 @@ mod tests {
             vec!["Compost checked", "North bed: marigolds"]
         );
         assert_eq!(m.remote_lines(), vec![0, 2]);
+    }
+
+    fn summary(line: &str) -> Vec<String> {
+        merge3("a\n", "a\n", &format!("a\n\n{line}\n")).remote_summary()
+    }
+
+    #[test]
+    fn the_summary_reads_links_and_marks_as_the_text_on_the_screen() {
+        assert_eq!(summary("see [[Paint colors]]"), ["see Paint colors"]);
+        assert_eq!(
+            summary("- [x] see [[Paint colors|the paints]]"),
+            ["see the paints checked"]
+        );
+        assert_eq!(
+            summary("> [the shop](https://example.test/a/long/address) has ~~red~~ `blue`"),
+            ["the shop has red blue"]
+        );
+        assert_eq!(
+            summary("![[chip.png]] and ![a chip](x/chip.png)"),
+            ["chip.png and a chip"]
+        );
+    }
+
+    #[test]
+    fn a_long_line_is_cut_between_words() {
+        assert_eq!(
+            summary("Ask the painter about the ceiling, see [[Paint colors]]"),
+            ["Ask the painter about the ceiling, see…"]
+        );
+        // One word longer than the room is cut where the room ends.
+        assert_eq!(summary(&"x".repeat(50)), [format!("{}…", "x".repeat(40))]);
     }
 }

@@ -92,6 +92,12 @@ pub struct Extras {
     pub remove_seq: u64,
     /// Ids of the accounts whose password was forgotten.
     pub forgotten: Vec<String>,
+    /// Number of the last sign-in dialog opened.
+    pub sign_ins: u64,
+    /// The new passwords saved, in place of the keyring.
+    #[cfg(test)]
+    pub stored: Vec<(String, String)>,
+    pub sign_in_field: widget::Id,
     /// Where the editor's caret was last reported.
     pub caret: Option<crate::caret::Caret>,
     pub drawer_first: widget::Id,
@@ -146,6 +152,10 @@ impl Default for Extras {
             clearing: Vec::new(),
             remove_seq: 0,
             forgotten: Vec::new(),
+            sign_ins: 0,
+            #[cfg(test)]
+            stored: Vec::new(),
+            sign_in_field: widget::Id::new("notes-sign-in"),
             caret: None,
             drawer_first: widget::Id::new("notes-drawer-first"),
             link_clicked: None,

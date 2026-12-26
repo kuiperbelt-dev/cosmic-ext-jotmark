@@ -535,3 +535,23 @@ fn a_run_stopped_after_any_write_recovers_without_loss_or_duplicates() {
     }
     assert!(stops > 20, "only {stops} stopping points");
 }
+
+#[test]
+fn two_forms_of_one_name_are_not_called_a_difference_in_case() {
+    let (remote, a, _) = pair();
+    let mut a = a;
+    let (composed, decomposed) = ("Caf\u{e9}.md", "Cafe\u{301}.md");
+    a.write(composed, "composed\n");
+    a.write(decomposed, "decomposed\n");
+    a.sync();
+    // As a server that stores one form keeps it.
+    remote.remove(decomposed);
+    let r = a.sync();
+    assert_eq!(r.failed.len(), 2, "{r:?}");
+    for (_, why) in &r.failed {
+        assert_eq!(
+            why,
+            "another note has the same name written another way, and the server keeps one"
+        );
+    }
+}

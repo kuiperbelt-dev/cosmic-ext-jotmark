@@ -1,9 +1,14 @@
+#![cfg_attr(not(test), warn(clippy::print_stderr, clippy::print_stdout))]
+
+#[macro_use]
+mod say;
+
 use cosmic::iced::Size;
 use cosmic_ext_jotmark::app::{App, Cli, DEFAULT_SIZE, Flags};
 use cosmic_ext_jotmark::cli::{self, Command, USAGE};
 
 fn usage() -> ! {
-    eprintln!("{USAGE}");
+    say!("{USAGE}");
     std::process::exit(2);
 }
 
@@ -15,7 +20,7 @@ fn vault_for(named: Option<std::path::PathBuf>) -> std::path::PathBuf {
 }
 
 fn stopped(e: cosmic::iced::Error) -> ! {
-    eprintln!("{} the window stopped: {e}", cosmic_ext_jotmark::clock());
+    say!("{} the window stopped: {e}", cosmic_ext_jotmark::clock());
     std::process::exit(1);
 }
 
@@ -38,11 +43,11 @@ fn main() {
         }
         Some(Command::Keys(words)) => std::process::exit(cosmic_ext_jotmark::keys::run(&words)),
         Some(Command::Version) => {
-            println!("cosmic-ext-jotmark {}", env!("CARGO_PKG_VERSION"));
+            answer!("cosmic-ext-jotmark {}", env!("CARGO_PKG_VERSION"));
             return;
         }
         Some(Command::Help) => {
-            println!("{USAGE}");
+            answer!("{USAGE}");
             return;
         }
         None => usage(),

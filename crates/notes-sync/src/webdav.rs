@@ -11,6 +11,9 @@ use ureq::http::{Method, Request, Response};
 
 use crate::provider::{Cond, Entry, Error, Listing, Provider, Result, is_synced, same_etag};
 
+mod discover;
+pub use discover::{connect, with_scheme};
+
 /// Characters escaped in a path segment.
 const SEGMENT: &AsciiSet = &CONTROLS
     .add(b' ')
@@ -33,6 +36,9 @@ const SEGMENT: &AsciiSet = &CONTROLS
     .add(b'=')
     .add(b'\'');
 
+const MODIFIED_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/></d:prop></d:propfind>"#;
+
 const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:prop><d:getetag/><d:getcontentlength/><d:resourcetype/><oc:id/></d:prop></d:propfind>"#;
 
@@ -49,6 +55,18 @@ const PART_STALE: u64 = 24 * 3600;
 /// How long a write waits for a server that marks a just written file's ETag weak (Apache does
 /// for one second) before it can carry an `If-Match` for it.
 const STRONG_AFTER: Duration = Duration::from_millis(1100);
+
+/// Long enough for a clock that shows whole seconds to show the next one.
+const NEXT_SECOND: Duration = Duration::from_millis(1000);
+
+/// The `getlastmodified` of the one item in a `207` reply.
+fn last_modified(xml: &str) -> Option<String> {
+    let doc = roxmltree::Document::parse(xml).ok()?;
+    let node = doc
+        .descendants()
+        .find(|n| n.tag_name().name() == "getlastmodified")?;
+    node.text().map(|t| t.trim().to_string())
+}
 
 /// Whether `url` would send the password unencrypted to another machine: plain `http://` to a
 /// host other than this computer.
@@ -198,16 +216,14 @@ impl WebDav {
             req = req.header(*k, *v);
         }
         let mut req = req.body(body).map_err(|e| Error::Other(e.to_string()))?;
-        // A followed redirect goes without the password and may turn a write into a `GET`,
-        // whose success would pass for the write's. Only reads follow one.
-        if req.method() != Method::GET {
-            req = self
-                .agent
-                .configure_request(req)
-                .max_redirects(0)
-                .max_redirects_will_error(false)
-                .build();
-        }
+        // No redirect is followed. It could lead to another host, whose login page would pass for a
+        // file, and it may turn a write into a `GET` whose success would pass for the write's.
+        req = self
+            .agent
+            .configure_request(req)
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .build();
         let resp = self.agent.run(req).map_err(|e| match e {
             ureq::Error::Timeout(_)
             | ureq::Error::Io(_)
@@ -218,6 +234,19 @@ impl WebDav {
         let status = resp.status().as_u16();
         match status {
             401 => Err(Error::Auth),
+            // Too many tries from this computer: nothing gets through for a while.
+            429 => Err(Error::Offline("429".into())),
+            503 => {
+                let mut resp = resp;
+                let body = resp.body_mut().read_to_string().unwrap_or_default();
+                // Nextcloud names maintenance in the reply. Another 503 is about that request,
+                // such as a folder whose storage is away.
+                if body.contains("ServerMaintenanceMode") {
+                    Err(Error::Offline("maintenance".into()))
+                } else {
+                    Ok((status, resp))
+                }
+            }
             _ => Ok((status, resp)),
         }
     }
@@ -313,6 +342,39 @@ impl WebDav {
             Err(Error::NotFound) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    /// Nextcloud keeps a file's ETag through every write within one second, so a second version
+    /// written then would pass for the first. Waits until the server's clock has left the second
+    /// `rel` was last written in.
+    fn wait_out_its_second(&self, rel: &str) -> Result<()> {
+        let headers = [
+            ("Depth", "0"),
+            ("Content-Type", "application/xml; charset=utf-8"),
+        ];
+        for _ in 0..3 {
+            let (status, mut resp) = self.send(
+                "PROPFIND",
+                &self.url(rel),
+                &headers,
+                MODIFIED_BODY.as_bytes(),
+            )?;
+            if status != 207 {
+                break;
+            }
+            let now = resp.headers().get("Date").and_then(|v| v.to_str().ok());
+            let now = now.map(str::to_string);
+            let body = resp
+                .body_mut()
+                .read_to_string()
+                .map_err(|e| Error::Offline(e.to_string()))?;
+            // Both are HTTP dates, to the second.
+            if now.is_none() || last_modified(&body) != now {
+                break;
+            }
+            std::thread::sleep(NEXT_SECOND);
+        }
+        Ok(())
     }
 
     /// For a server that ignores conditions: refuses the write when the item no longer meets
@@ -428,6 +490,46 @@ impl WebDav {
         } else {
             "\"unknown\"".into()
         })
+    }
+
+    fn put_once(&mut self, path: &str, data: &[u8], cond: &Cond) -> Result<String> {
+        // `folder_etags` marks a Nextcloud or ownCloud server.
+        if self.folder_etags && matches!(cond, Cond::Match(_)) {
+            self.wait_out_its_second(path)?;
+        }
+        if self.check_first {
+            match self.put_aside(path, data, cond) {
+                // A server that cannot move takes the upload under its own name.
+                Err(Error::Unsupported) => {}
+                done => return done,
+            }
+        }
+        self.check_cond(path, cond)?;
+        let mut tried_parents = false;
+        loop {
+            let (status, resp) = self.conditional("PUT", path, cond, &[], data)?;
+            match status {
+                200..=299 => {
+                    if let Some(e) = etag_header(&resp) {
+                        return Ok(e);
+                    }
+                    // No ETag in the reply: read the file back, so a write by someone else in between
+                    // shows up as a change rather than being taken for ours.
+                    let (now, etag) = self.get(path)?;
+                    return Ok(if now == data {
+                        etag
+                    } else {
+                        "\"unknown\"".into()
+                    });
+                }
+                412 => return Err(Error::Changed),
+                409 | 404 if !tried_parents => {
+                    self.make_parents(path)?;
+                    tried_parents = true;
+                }
+                s => return Err(Error::Other(format!("PUT {s}"))),
+            }
+        }
     }
 
     /// Makes every folder above `rel` that is missing.
@@ -554,39 +656,17 @@ impl Provider for WebDav {
         ))
     }
 
+    /// An overwrite that leaves the revision as it was is sent again a second later: a server
+    /// that keeps one revision per second would let another device write over it unseen.
     fn put(&mut self, path: &str, data: &[u8], cond: &Cond) -> Result<String> {
-        if self.check_first {
-            match self.put_aside(path, data, cond) {
-                // A server that cannot move takes the upload under its own name.
-                Err(Error::Unsupported) => {}
-                done => return done,
-            }
-        }
-        self.check_cond(path, cond)?;
-        let mut tried_parents = false;
+        let mut again = 0;
         loop {
-            let (status, resp) = self.conditional("PUT", path, cond, &[], data)?;
-            match status {
-                200..=299 => {
-                    if let Some(e) = etag_header(&resp) {
-                        return Ok(e);
-                    }
-                    // No ETag in the reply: read the file back, so a write by someone else in between
-                    // shows up as a change rather than being taken for ours.
-                    let (now, etag) = self.get(path)?;
-                    return Ok(if now == data {
-                        etag
-                    } else {
-                        "\"unknown\"".into()
-                    });
-                }
-                412 => return Err(Error::Changed),
-                409 | 404 if !tried_parents => {
-                    self.make_parents(path)?;
-                    tried_parents = true;
-                }
-                s => return Err(Error::Other(format!("PUT {s}"))),
+            let etag = self.put_once(path, data, cond)?;
+            if again == 3 || !matches!(cond, Cond::Match(m) if same_etag(m, &etag)) {
+                return Ok(etag);
             }
+            again += 1;
+            std::thread::sleep(NEXT_SECOND);
         }
     }
 

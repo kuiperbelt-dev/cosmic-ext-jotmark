@@ -96,6 +96,18 @@ fn is_ours(found: &str, recorded: &[String]) -> bool {
 
 impl Setup {
     pub fn from_env() -> Result<Setup, String> {
+        Setup::new(crate::in_flatpak())
+    }
+
+    /// Inside Flatpak the app has no access to the desktop's shortcuts: a program that can write them
+    /// can run any command outside the sandbox. The person adds the key in COSMIC Settings.
+    fn new(flatpak: bool) -> Result<Setup, String> {
+        if flatpak {
+            return Err(format!(
+                "not available in Flatpak; add the shortcut in COSMIC Settings with: {}",
+                flatpak_command()
+            ));
+        }
         let paths = Paths::from_env().ok_or("no HOME or XDG_CONFIG_HOME")?;
         let dir = crate::state_dir().ok_or("no HOME or XDG_STATE_HOME")?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -105,6 +117,11 @@ impl Setup {
             program: command_base(&exe, &SYSTEM_PATH)?,
         })
     }
+}
+
+/// The command that opens Quick Note when the app is installed from Flatpak.
+pub fn flatpak_command() -> String {
+    format!("flatpak run {} {VERB}", crate::APP_ID)
 }
 
 fn binding() -> Binding {
@@ -275,7 +292,7 @@ fn status(setup: &Setup) -> Result<String, String> {
 pub fn run(args: &[String]) -> i32 {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let usage = || {
-        eprintln!("usage: {BINARY} keys install [--replace] | remove | status");
+        say!("usage: {BINARY} keys install [--replace] | remove | status");
         2
     };
     if !matches!(
@@ -301,12 +318,12 @@ pub fn run(args: &[String]) -> i32 {
     match result {
         Ok((lines, code)) => {
             for l in lines {
-                println!("{l}");
+                answer!("{l}");
             }
             code
         }
         Err(e) => {
-            eprintln!("{BINARY}: {e}");
+            say!("{BINARY}: {e}");
             1
         }
     }
@@ -338,6 +355,17 @@ pub(crate) mod tests {
 
     const THEIRS: &str =
         "{\n    (modifiers: [Super, Alt], key: \"n\"): Spawn(\"their-thing\"),\n}\n";
+
+    #[test]
+    fn inside_flatpak_the_shortcuts_are_left_alone() {
+        let Err(why) = Setup::new(true) else {
+            panic!("a sandboxed app set up the shortcuts");
+        };
+        assert!(
+            why.ends_with("flatpak run io.github.prestonbrown.cosmic_ext_jotmark quick-note"),
+            "{why}"
+        );
+    }
 
     #[test]
     fn install_binds_the_key_and_remove_takes_it_back() {

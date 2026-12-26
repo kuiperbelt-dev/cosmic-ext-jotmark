@@ -26,15 +26,21 @@ pub fn is_24h(config_home: &Path, locale: &str) -> bool {
 
 /// [`is_24h`] for this process's config folder and locale. It reads a file, so keep the answer.
 pub fn from_env() -> bool {
-    let absolute = |k: &str| {
-        std::env::var_os(k)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
+    is_24h(&config_home(|k| std::env::var_os(k)), &locale_from_env())
+}
+
+/// The folder that holds the time applet's choice. Inside Flatpak `$XDG_CONFIG_HOME` is the app's
+/// private folder, so the desktop's own is `$HOST_XDG_CONFIG_HOME`, or `~/.config`.
+fn config_home(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    let absolute = |k: &str| var(k).map(PathBuf::from).filter(|p| p.is_absolute());
+    let key = if var("FLATPAK_ID").is_some() {
+        "HOST_XDG_CONFIG_HOME"
+    } else {
+        "XDG_CONFIG_HOME"
     };
-    let config_home = absolute("XDG_CONFIG_HOME")
+    absolute(key)
         .or_else(|| absolute("HOME").map(|h| h.join(".config")))
-        .unwrap_or_default();
-    is_24h(&config_home, &locale_from_env())
+        .unwrap_or_default()
 }
 
 /// The locale in force for times: the first non-empty of `LC_ALL`, `LC_TIME`, `LANG`.
@@ -78,6 +84,21 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn inside_flatpak_the_desktop_config_folder_is_read() {
+        let home = |k: &str, flatpak: bool, host: bool| match k {
+            "HOME" => Some("/home/x".into()),
+            "XDG_CONFIG_HOME" => Some("/private/config".into()),
+            "FLATPAK_ID" => flatpak.then(|| "io.example.App".into()),
+            "HOST_XDG_CONFIG_HOME" => host.then(|| "/home/x/conf".into()),
+            _ => None,
+        };
+        let dir = |flatpak, host| config_home(|k| home(k, flatpak, host));
+        assert_eq!(dir(false, false), Path::new("/private/config"));
+        assert_eq!(dir(true, false), Path::new("/home/x/.config"));
+        assert_eq!(dir(true, true), Path::new("/home/x/conf"));
     }
 
     #[test]

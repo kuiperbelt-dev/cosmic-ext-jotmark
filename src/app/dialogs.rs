@@ -35,6 +35,8 @@ impl App {
         if self.x.moving.is_some() && self.s.ask.is_none() {
             // Its search field: typing narrows the list, and Enter moves.
             widget::text_input::focus(self.x.move_id.clone())
+        } else if self.s.sign_in.is_some() {
+            widget::text_input::focus(self.x.sign_in_field.clone())
         } else if self.dialog().is_some() {
             widget::button::focus(DIALOG_FOCUS.clone())
         } else if self.core.window.show_context {

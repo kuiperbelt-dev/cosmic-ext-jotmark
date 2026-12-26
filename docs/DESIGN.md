@@ -86,14 +86,27 @@ found then is merged or kept as a conflict copy. A file the server refuses (quot
 Settings > Sync and the run goes on; only being offline or a refused sign-in on the folder stops it. Plain `http://`
 is refused except to this computer, and TLS trusts the system's certificates.
 
+Connecting takes a WebDAV folder's address as it is. For Nextcloud it also takes the server's address or one
+copied from the browser, asks who signed in, and syncs `Notes` (made if missing) or the folder the browser
+showed, never the top of the account. After a refused sign-in the timer tries again after 1, 5, 30 and 120
+minutes and then leaves it to Sync now: Nextcloud slows, then refuses, a computer that keeps failing. Sign
+in… takes a new password for the same account: it is tried against the folder, and only one the server takes
+replaces the old one in the keyring. The account and its sync database stay.
+
 What servers do differently:
 
 - **A server that ignores `If-Match`** may also write an upload straight into the file: rclone 1.60 keeps half a file
   when the connection drops, and removes the old one when its disk is full. For such a server every upload goes to a
   hidden `.notes-upload-<time>-<nonce>` name and is moved into place. A listing removes such a file after a day.
-- **Apache `mod_dav`** marks a file's ETag weak for a second after a write, and a weak one fails `If-Match`. A write
-  refused for that reason waits and asks again. It redirects a folder address without its `/`, so folder requests end
-  in one, and no write follows a redirect.
+- **Nextcloud** keeps a file's ETag through every write within one second, so before writing over a file the
+  client waits until the server's clock has left that second; an overwrite that comes back with the revision
+  it replaced is sent again a second later, whatever the clock in the server's replies says. A save by
+  another program in the same second keeps the revision too: it is noticed when it changes the file's size,
+  and otherwise the devices keep the older version until the file changes again, and the next write from one
+  of them replaces it. It stores names in composed Unicode form.
+- **Apache `mod_dav`** marks a file's ETag weak for a second after a write, and a weak one fails `If-Match`.
+  A write refused for that reason waits and asks again. It redirects a folder address without its `/`, so
+  folder requests end in one, and no request follows a redirect.
 - **Apache checks a condition when a write starts, not when it lands.** Two devices writing one note in the same
   instant both succeed, and the later one stands. No client can see this.
 

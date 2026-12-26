@@ -152,6 +152,8 @@ impl App {
             return self.close_rename();
         } else if self.x.purge_ask.is_some() {
             self.x.purge_ask = None;
+        } else if self.s.sign_in.is_some() {
+            self.s.sign_in = None;
         } else if self.s.ask_open {
             self.s.ask_open = false;
         } else if self.x.moving.is_some() {

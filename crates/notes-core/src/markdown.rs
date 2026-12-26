@@ -143,6 +143,11 @@ pub fn plain(line: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
     while let Some(c) = rest.chars().next() {
+        // A picture reads as its name or description.
+        if rest.starts_with("![") {
+            rest = &rest[1..];
+            continue;
+        }
         if let Some(r) = rest.strip_prefix("[[") {
             if let Some(end) = r.find("]]") {
                 out.push_str(r[..end].split('|').next_back().unwrap_or(""));

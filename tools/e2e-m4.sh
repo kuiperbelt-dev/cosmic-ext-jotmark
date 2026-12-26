@@ -1,7 +1,7 @@
 #!/bin/bash
 # Milestone 4 in vdesk with real pointer clicks: a WebDAV account set up in Settings (the password goes to a
 # gnome-keyring started on vdesk's own bus with a temp home), the first sync, a merge with the "Merged changes" line,
-# a clash settled in the Conflicts view, and offline changes waiting. The server is the test server from
+# a clash settled in the Conflicts view, offline changes waiting, and a changed app password entered again. The server is the test server from
 # crates/notes-sync on 127.0.0.1 with a temp folder. Coordinates are for the 1100x720 window on the demo vault.
 #   E2E_THEME=dark|light   E2E_SHOTS=DIR (screenshots kept there)
 set -euo pipefail
@@ -20,8 +20,8 @@ not_there() { ! ls "$@" > /dev/null 2>&1; }
 SERVED=$WORK/served
 PORT=$((20000 + RANDOM % 20000))
 
-dav_up() {
-    "$DAV" "$SERVED" "$PORT" kit app-pass-1 > "$WORK/dav.log" 2>&1 &
+dav_up() { # dav_up [PASSWORD]
+    "$DAV" "$SERVED" "$PORT" kit "${1:-app-pass-1}" > "$WORK/dav.log" 2>&1 &
     DAV_PID=$!
     GUI_PIDS+=("$DAV_PID")
     for _ in $(seq 50); do grep -q http "$WORK/dav.log" && return 0; sleep 0.1; done
@@ -48,12 +48,12 @@ sleep 1.5
 shot "$OUTD/m4-settings-empty.png"
 click "${URL_X:-850}" "${URL_Y:-378}"
 typed "$URL"
-click "${USER_X:-850}" "${USER_Y:-502}"
+click "${USER_X:-850}" "${USER_Y:-483}"
 typed "kit"
-click "${PASS_X:-850}" "${PASS_Y:-576}"
+click "${PASS_X:-850}" "${PASS_Y:-558}"
 typed "app-pass-1"
 shot "$OUTD/m4-settings-filled.png"
-click "${CONNECT_X:-727}" "${CONNECT_Y:-620}"
+click "${CONNECT_X:-727}" "${CONNECT_Y:-601}"
 check "the first sync ran" wait_for "$WORK/app.log" "sync done" 20
 sleep 1.5
 check "the notes are on the server" test -f "$SERVED/Home/Kitchen renovation.md"
@@ -143,6 +143,43 @@ click "${SYNCNOW_X:-740}" "${SYNCNOW_Y:-426}"
 chord ctrl comma
 sleep 3
 check "the waiting edit went up" grep -q 'Also ask about the' "$SERVED/Home/Boiler service call.md"
+
+# 5. The app password is changed on the server: "Sign in…" asks for the new one. A wrong one says so, the right
+# one goes to the keyring and sync carries on.
+kill "$DAV_PID"
+sleep 0.5
+dav_up app-pass-2
+sed -i 's/Also ask about the/Then ask about the/' "$VAULT/Home/Boiler service call.md"
+sleep 1
+chord ctrl comma
+sleep 1
+click "${SYNCNOW_X:-740}" "${SYNCNOW_Y:-426}"
+check "the old password was refused" wait_for "$WORK/app.log" "sign-in refused" 20
+sleep 1
+shot "$OUTD/m4-refused-settings.png"
+chord ctrl comma
+sleep 1
+shot "$OUTD/m4-refused-sidebar.png"
+click "${SIGNIN_X:-70}" "${SIGNIN_Y:-211}"
+sleep 1
+shot "$OUTD/m4-signin.png"
+typed "not-it"
+keys Return
+check "a wrong password is not taken" wait_for "$WORK/app.log" "new password was not taken" 20
+sleep 1
+shot "$OUTD/m4-signin-wrong.png"
+chord ctrl a
+typed "app-pass-2"
+keys Return
+check "the new password was taken" wait_for "$WORK/app.log" "the account has a new password" 20
+sleep 3
+check "the edit made meanwhile went up" grep -q 'Then ask about the' "$SERVED/Home/Boiler service call.md"
+shot "$OUTD/m4-signed-in.png"
+# A new window reads the new password from the keyring.
+kill "$APP_PID"
+for _ in $(seq 100); do app_alive || break; sleep 0.1; done
+app_start "$WORK/app2.log"
+check "a new window syncs with the new password" wait_for "$WORK/app2.log" "sync done" 30
 check "the app is still running" app_alive
 RSS=$(awk '/VmRSS/ {print $2}' /proc/"$APP_PID"/status)
 gsay "RSS idle at the end: $((RSS / 1024)) MB"

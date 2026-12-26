@@ -295,7 +295,21 @@ fn text(files: &[(&str, &str)]) -> Files {
 }
 
 /// The names that differ, without printing whole files.
+/// Names compare in the composed Unicode form: Nextcloud stores every name that way, so the second
+/// device gets it so.
+fn composed(name: &str) -> String {
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
+        .normalize(name)
+        .into_owned()
+}
+
 fn same(what: &str, got: &Files, want: &Files) {
+    let by_form = |f: &Files| -> Files {
+        let all: Files = f.iter().map(|(k, v)| (composed(k), v.clone())).collect();
+        assert_eq!(all.len(), f.len(), "{what}: a name is there in two forms");
+        all
+    };
+    let (got, want) = (&by_form(got), &by_form(want));
     let missing: Vec<_> = want.keys().filter(|k| !got.contains_key(*k)).collect();
     let extra: Vec<_> = got.keys().filter(|k| !want.contains_key(*k)).collect();
     let differ: Vec<String> = want
@@ -413,7 +427,13 @@ fn awkward_names(s: &Server) {
     }
     settled(s, &f, &mut a, &mut b, &want);
     for (i, n) in NAMES.iter().enumerate() {
-        b.write(n, format!("note {i}\nedited\n"));
+        // The form of the name the second device was given.
+        let there = if b.files().contains_key(*n) {
+            n.to_string()
+        } else {
+            composed(n)
+        };
+        b.write(&there, format!("note {i}\nedited\n"));
         want.insert(n.to_string(), format!("note {i}\nedited\n").into_bytes());
     }
     settled(s, &f, &mut b, &mut a, &want);

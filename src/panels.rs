@@ -252,6 +252,16 @@ pub fn quick_key_offer<'a>() -> Element<'a, Message> {
 pub fn quick_key_section(app: &App) -> Element<'_, Message> {
     use crate::keys::State;
     let sp = theme::spacing();
+    if crate::in_flatpak() {
+        let body = column::with_capacity(2)
+            .spacing(sp.space_xxs)
+            .push(text::body(fl!("quick-key-flatpak")))
+            .push(text::monotext(crate::keys::flatpak_command()));
+        return widget::settings::section()
+            .title(fl!("quick-note"))
+            .add(container(body).padding([sp.space_xs, sp.space_s]))
+            .into();
+    }
     let (says, action): (String, Option<Element<'_, Message>>) = match app.quick_key_state() {
         Some(State::Ours) => (
             fl!("quick-key-bound"),

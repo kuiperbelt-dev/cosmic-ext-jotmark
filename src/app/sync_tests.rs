@@ -228,6 +228,18 @@ fn the_account_form_reports_a_refused_sign_in() {
     assert!(!app.s.form_busy);
     assert_eq!(app.s.form_error, Some(crate::fl!("webdav-auth-failed")));
     assert!(app.account().is_none());
+
+    // A certificate this computer does not trust is not an unreachable server.
+    let refused =
+        notes_sync::provider::Error::Offline("io: invalid peer certificate: UnknownIssuer".into());
+    let _ = app.update(Message::Sync(SyncMsg::AccountConnect));
+    let _ = app.update(Message::Sync(SyncMsg::AccountChecked(Err(
+        crate::syncing::Fail::connecting(&refused),
+    ))));
+    assert_eq!(
+        app.s.form_error.as_deref(),
+        Some("This computer does not trust the server's certificate")
+    );
 }
 
 #[test]
@@ -440,4 +452,50 @@ fn undo_after_use_this_line_leaves_a_note_edited_since_alone() {
     let _ = app.update(Message::Sync(SyncMsg::PickUndo(n)));
     assert_eq!(read(&dir, "Home/Kitchen.md"), "# Kitchen\n\nRewritten\n");
     assert!(app.s.conflicts.is_empty());
+}
+
+#[test]
+fn a_refused_sign_in_is_tried_again_only_after_a_pause() {
+    let (dir, mut app) = app();
+    let remote = MemoryRemote::new();
+    with_account(&mut app, &dir, &remote);
+    remote.set_signed_out(true);
+    sync(&mut app);
+    assert_eq!(app.s.status, Some(Status::SignIn));
+
+    // Every try with a wrong password counts against this computer on the server, so the
+    // timer leaves it alone for a while.
+    remote.set_signed_out(false);
+    let _ = app.update(Message::Sync(SyncMsg::Tick));
+    assert_eq!(app.s.status, Some(Status::SignIn));
+
+    // The pause over, a stray refusal heals by itself.
+    app.s.retry_at = Some(std::time::Instant::now());
+    let _ = app.update(Message::Sync(SyncMsg::Tick));
+    assert!(matches!(app.s.status, Some(Status::Synced(_))));
+    assert_eq!(app.s.refused, 0);
+}
+
+#[test]
+fn a_password_that_stays_refused_is_tried_a_few_times_then_left() {
+    let (dir, mut app) = app();
+    let remote = MemoryRemote::new();
+    with_account(&mut app, &dir, &remote);
+    remote.set_signed_out(true);
+    sync(&mut app);
+    let mut pauses = Vec::new();
+    while let Some(at) = app.s.retry_at {
+        let left = at.saturating_duration_since(std::time::Instant::now());
+        pauses.push(left.as_secs().div_ceil(60));
+        assert!(pauses.len() < 10, "more tries than a server allows");
+        app.s.retry_at = Some(std::time::Instant::now());
+        let _ = app.update(Message::Sync(SyncMsg::Tick));
+        assert_eq!(app.s.status, Some(Status::SignIn));
+    }
+    assert_eq!(pauses, [1, 5, 30, 120]);
+    remote.set_signed_out(false);
+    let _ = app.update(Message::Sync(SyncMsg::Tick));
+    assert_eq!(app.s.status, Some(Status::SignIn));
+    sync(&mut app);
+    assert!(matches!(app.s.status, Some(Status::Synced(_))));
 }

@@ -29,14 +29,18 @@ pub fn heading(app: &App) -> Element<'_, Message> {
         .extra_small()
         .tooltip(fl!("new-folder"))
         .on_press(msg(FolderMsg::New(app.chosen_folder())));
-    container(
+    let line: Element<'_, Message> = container(
         row::with_capacity(2)
             .align_y(Alignment::Center)
             .push(container(words).width(Length::Fill))
             .push(add),
     )
     .padding([sp.space_s, 0, 0, 0])
-    .into()
+    .into();
+    match crate::sync_view::sidebar_sign_in(app) {
+        Some(sign_in) => column::with_capacity(2).push(line).push(sign_in).into(),
+        None => line,
+    }
 }
 
 /// The field a folder's name is typed in, where the folder is or will be.

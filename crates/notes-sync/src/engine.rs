@@ -741,7 +741,9 @@ impl<P: Provider> Engine<P> {
             _ => true,
         };
         let r_changed = match (b, &r) {
-            (Some(b), Some(r)) => !same_etag(&b.etag, &r.etag),
+            (Some(b), Some(r)) => {
+                !same_etag(&b.etag, &r.etag) || self.saved_under_one_revision(&p, b, r)?
+            }
             (None, None) => false,
             _ => true,
         };
@@ -866,6 +868,20 @@ impl<P: Provider> Engine<P> {
             _ => false,
         };
         Ok(did)
+    }
+
+    /// A server that keeps one revision per second gives another program's save the revision
+    /// of the write just before it. A size that differs gives it away; the content says whether
+    /// it is so.
+    fn saved_under_one_revision(&mut self, p: &str, b: &Base, r: &Entry) -> Result<bool> {
+        if r.size == 0 || r.size == b.size {
+            return Ok(false);
+        }
+        match self.remote.get(p) {
+            Ok((data, _)) => Ok(hash(&data) != b.hash),
+            Err(provider::Error::NotFound) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
     fn upload(

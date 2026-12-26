@@ -63,6 +63,62 @@ fn short_status(st: &Status) -> (&'static str, String) {
 /// How many paths the deletion question lists before "and N more".
 const ASK_LIST: usize = 8;
 
+/// Why a connection was not taken, in the color of a warning.
+fn error_line<'a>(e: &str) -> Element<'a, Message> {
+    text::caption(e.to_string())
+        .class(theme::Text::Custom(|t| cosmic::iced::widget::text::Style {
+            color: Some(t.cosmic().destructive_text_color().into()),
+            ..Default::default()
+        }))
+        .into()
+}
+
+fn sign_in_button<'a>() -> Element<'a, Message> {
+    button::suggested(fl!("sign-in"))
+        .on_press(Message::Sync(SyncMsg::SignInShow))
+        .into()
+}
+
+/// The new password for a refused account. Its address and user name are shown, not changed.
+pub fn sign_in_dialog(app: &App) -> Option<Element<'_, Message>> {
+    let s = app.s.sign_in.as_ref()?;
+    let sp = theme::spacing();
+    let mut body = column::with_capacity(8)
+        .spacing(sp.space_xxs)
+        .push(text::caption_heading(fl!("webdav-url")))
+        .push(widget::text_input("", s.account.url.as_str()))
+        .push(text::caption_heading(fl!("webdav-user")))
+        .push(widget::text_input("", s.account.user.as_str()))
+        .push(text::caption_heading(fl!("webdav-password")))
+        .push(
+            widget::secure_input("", s.password.as_str(), None, true)
+                .id(app.x.sign_in_field.clone())
+                .on_input(|t| Message::Sync(SyncMsg::SignInPassword(t)))
+                .on_submit(|_| Message::Sync(SyncMsg::SignInSubmit)),
+        );
+    if let Some(e) = &s.error {
+        body = body.push(error_line(e));
+    }
+    let ready = !s.busy && !s.password.is_empty();
+    Some(
+        widget::dialog()
+            .title(fl!("sign-in-title"))
+            .control(body)
+            .primary_action(
+                button::suggested(if s.busy {
+                    fl!("webdav-checking")
+                } else {
+                    fl!("sign-in-do")
+                })
+                .on_press_maybe(ready.then_some(Message::Sync(SyncMsg::SignInSubmit))),
+            )
+            .secondary_action(
+                button::standard(fl!("cancel")).on_press(Message::Sync(SyncMsg::SignInCancel)),
+            )
+            .into(),
+    )
+}
+
 /// The question a stopped run asks: the deletions it would make, or the empty folder.
 pub fn ask_dialog(app: &App) -> Option<Element<'_, Message>> {
     if !app.s.ask_open {
@@ -178,16 +234,12 @@ pub fn account_heading(app: &App) -> Option<Element<'_, Message>> {
     }
     let paused = *st == Status::Paused;
     let sp = theme::spacing();
-    let line = row::with_capacity(3)
+    let line = row::with_capacity(4)
         .spacing(sp.space_xxs)
         .align_y(Alignment::Center)
-        .push(
-            text::caption_heading(fl!("webdav"))
-                .class(theme::Text::Custom(muted))
-                .width(Length::Fill),
-        )
-        // Keeps the name and the status apart when the line is full.
-        .push(widget::space::horizontal().width(Length::Fixed(f32::from(sp.space_xxs))))
+        .push(text::caption_heading(fl!("webdav")).class(theme::Text::Custom(muted)))
+        // The status sits at the right, and wraps when the two do not fit on one line.
+        .push(widget::space::horizontal())
         .push(icon::from_name(icon_name).size(14))
         .push(text::caption(words).class(theme::Text::Custom(muted)));
     let mut col = column::with_capacity(3).push(line);
@@ -213,6 +265,16 @@ pub fn account_heading(app: &App) -> Option<Element<'_, Message>> {
             .into()
     } else {
         container(col).padding(pad).into()
+    })
+}
+
+/// The sidebar's button under the account's heading after a refused sign-in.
+pub fn sidebar_sign_in(app: &App) -> Option<Element<'_, Message>> {
+    let sp = theme::spacing();
+    (app.s.status == Some(Status::SignIn)).then(|| {
+        container(sign_in_button())
+            .padding([0, sp.space_xs, sp.space_xxs, sp.space_xs])
+            .into()
     })
 }
 
@@ -257,6 +319,9 @@ pub fn settings_section(app: &App) -> Element<'_, Message> {
                     .push(text::caption(words))
                     .into()
             });
+        if app.s.status == Some(Status::SignIn) {
+            col = col.push(sign_in_button());
+        }
         col = col.push(
             button::standard(fl!("sync-now"))
                 .leading_icon(icon::from_name("emblem-synchronizing-symbolic").size(16))
@@ -307,12 +372,7 @@ pub fn settings_section(app: &App) -> Element<'_, Message> {
                     .on_submit(|_| Message::Sync(SyncMsg::AccountConnect)),
             );
         if let Some(e) = &app.s.form_error {
-            col = col.push(text::caption(e.clone()).class(theme::Text::Custom(|t| {
-                cosmic::iced::widget::text::Style {
-                    color: Some(t.cosmic().destructive_text_color().into()),
-                    ..Default::default()
-                }
-            })));
+            col = col.push(error_line(e));
         }
         col = col.push(
             button::suggested(if busy {

@@ -1,0 +1,54 @@
+id: io.github.prestonbrown.cosmic_ext_jotmark
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+base: com.system76.Cosmic.BaseApp
+base-version: stable
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: cosmic-ext-jotmark
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # WebDAV sync with the user's own server.
+  - --share=network
+  # The default notes folder. Any other folder is granted by the file chooser, and the sync
+  # password is kept through the Secret portal.
+  - --filesystem=~/Notes:create
+  # COSMIC's theme, fonts and clock settings; only the app's own settings are written.
+  - --filesystem=xdg-config/cosmic:ro
+  - --filesystem=xdg-config/cosmic/io.github.prestonbrown.cosmic_ext_jotmark:create
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/cosmic-ext-jotmark/cargo
+    CARGO_NET_OFFLINE: 'true'
+
+modules:
+  - name: cosmic-ext-jotmark
+    buildsystem: simple
+    # FLATPAK_ID is the app ID above; NAME is the binary and the man page's stem.
+    build-commands:
+      - cargo build --release --offline --locked
+      - |
+        NAME=cosmic-ext-jotmark
+        install -Dm0755 target/release/$NAME /app/bin/$NAME
+        install -Dm0644 res/$FLATPAK_ID.desktop /app/share/applications/$FLATPAK_ID.desktop
+        install -Dm0644 res/$FLATPAK_ID.svg /app/share/icons/hicolor/scalable/apps/$FLATPAK_ID.svg
+        install -Dm0644 res/$FLATPAK_ID-symbolic.svg /app/share/icons/hicolor/symbolic/apps/$FLATPAK_ID-symbolic.svg
+        install -Dm0644 res/$FLATPAK_ID.metainfo.xml /app/share/metainfo/$FLATPAK_ID.metainfo.xml
+        install -Dm0644 res/$NAME.1 /app/share/man/man1/$NAME.1
+        install -Dm0644 -t /app/share/licenses/$FLATPAK_ID LICENSE THIRD-PARTY-LICENSES.md
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - target
+          - .git
+          - .flatpak-builder
+          - .worktrees
+      - cargo-sources.json

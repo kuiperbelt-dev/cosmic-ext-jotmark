@@ -4,6 +4,8 @@
 //! pinned flag and tags live in its frontmatter, and everything else in the frontmatter is kept
 //! byte for byte.
 
+#![cfg_attr(not(test), warn(clippy::print_stderr, clippy::print_stdout))]
+
 pub mod attach;
 pub mod base;
 pub mod blocks;

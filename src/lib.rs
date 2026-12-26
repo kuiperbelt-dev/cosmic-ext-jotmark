@@ -1,5 +1,9 @@
 //! Jotmark, a notes app for the COSMIC desktop: the window over a vault of Markdown files.
 
+#![cfg_attr(not(test), warn(clippy::print_stderr, clippy::print_stdout))]
+
+#[macro_use]
+mod say;
 pub mod app;
 pub mod caret;
 pub mod cli;
@@ -46,6 +50,11 @@ pub fn state_dir() -> Option<std::path::PathBuf> {
             std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/state"))
         })?;
     Some(base.join(env!("CARGO_PKG_NAME")))
+}
+
+/// Whether the app runs inside a Flatpak sandbox.
+pub fn in_flatpak() -> bool {
+    std::env::var_os("FLATPAK_ID").is_some()
 }
 
 /// The folder opened when none is named: `~/Notes`.

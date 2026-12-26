@@ -10,6 +10,7 @@ struct Inner {
     files: BTreeMap<String, (Vec<u8>, u64)>,
     next: u64,
     offline: bool,
+    signed_out: bool,
     /// Calls that fail as if the network dropped, counted down by every call.
     fail_in: Option<usize>,
     /// Folders the listing cannot read: their files are left out and the folder is named unlisted.
@@ -41,6 +42,9 @@ impl MemoryRemote {
         if g.offline {
             return Err(Error::Offline("no network".into()));
         }
+        if g.signed_out {
+            return Err(Error::Auth);
+        }
         if let Some(n) = g.fail_in.as_mut() {
             if *n == 0 {
                 g.fail_in = None;
@@ -53,6 +57,11 @@ impl MemoryRemote {
 
     pub fn set_offline(&self, offline: bool) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).offline = offline;
+    }
+
+    /// Makes every call fail as a refused sign-in, or work again with `false`.
+    pub fn set_signed_out(&self, out: bool) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).signed_out = out;
     }
 
     /// The `n`th call from now fails as if the network dropped.

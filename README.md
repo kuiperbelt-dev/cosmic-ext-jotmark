@@ -30,6 +30,12 @@ sudo apt install ./cosmic-ext-jotmark_*.deb
 The package is built for x86_64 on Ubuntu 24.04, and also installs on Debian 13. Sync needs a keyring for the
 password, such as GNOME Keyring.
 
+## Sync with Nextcloud
+
+In Nextcloud, make an app password under Personal settings > Security. Then in Jotmark, open Settings (Ctrl+,) and
+enter your Nextcloud's address (such as `cloud.example.org`), your user name and that password. Your notes go in
+the `Notes` folder there. The [manual](docs/MANUAL.md#syncing) has the steps in full.
+
 ## Keys
 
 | Key | Does |
@@ -81,6 +87,18 @@ target/release/cosmic-ext-jotmark [--vault FOLDER]
 `sudo just install` copies the built program and its files into `/usr`. `tools/build-deb.sh` builds the package
 on Ubuntu 24.04. The scripts in `tools/` that open a window need `vdesk`, a virtual desktop that is not part of
 this repository.
+
+### Flatpak
+
+```sh
+flatpak-builder --user --install --force-clean --install-deps-from=flathub target/flatpak flatpak/io.github.prestonbrown.cosmic_ext_jotmark.yml
+```
+
+The sandbox has network access (sync), `~/Notes`, read access to the COSMIC settings (theme) and its own settings folder; another notes folder is granted by the file chooser.
+
+After changing `Cargo.lock`, regenerate `flatpak/cargo-sources.json` with
+[flatpak-cargo-generator](https://github.com/flatpak/flatpak-builder-tools/tree/master/cargo):
+`flatpak-cargo-generator Cargo.lock -o flatpak/cargo-sources.json`.
 
 ## License
 

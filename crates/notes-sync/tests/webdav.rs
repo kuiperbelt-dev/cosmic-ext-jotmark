@@ -4,10 +4,11 @@ mod davserver;
 mod sim;
 
 use std::fs;
+use std::sync::atomic::Ordering;
 
 use davserver::DavServer;
 use notes_sync::provider::Error;
-use notes_sync::webdav::WebDav;
+use notes_sync::webdav::{WebDav, connect};
 use notes_sync::{Cond, Engine, Provider, Store};
 
 fn server() -> (tempfile::TempDir, DavServer) {
@@ -624,4 +625,251 @@ fn a_full_server_keeps_the_version_it_had() {
         fs::read_to_string(a.root().join("Long.md")).unwrap(),
         longer
     );
+}
+
+/// Waits until a new second has just begun.
+fn start_of_a_second() {
+    let into = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .subsec_millis();
+    std::thread::sleep(std::time::Duration::from_millis(u64::from(1010 - into)));
+}
+
+#[test]
+fn an_overwrite_gets_a_new_revision_where_one_second_has_one() {
+    let (_d, s) = server();
+    s.odd.etag_by_second.store(true, Ordering::SeqCst);
+    let mut c = client(&s);
+    c.folder_etags = true;
+    start_of_a_second();
+    let first = c.put("Plan.md", b"- [ ] tent\n", &Cond::Absent).unwrap();
+    let second = c
+        .put("Plan.md", b"- [x] tent\n", &Cond::Match(first.clone()))
+        .unwrap();
+    assert_ne!(first, second);
+    // A device that still has the first revision is refused.
+    assert_eq!(
+        c.put("Plan.md", b"- [ ] stove\n", &Cond::Match(first)),
+        Err(Error::Changed)
+    );
+}
+
+#[test]
+fn a_server_in_maintenance_or_turning_requests_away_counts_as_unreachable() {
+    let (_d, s) = server();
+    let mut c = client(&s);
+    c.put("Plan.md", b"one\n", &Cond::Absent).unwrap();
+    let maintenance = "<d:error xmlns:d=\"DAV:\" xmlns:s=\"http://sabredav.org/ns\">\
+        <s:exception>OCA\\DAV\\Exception\\ServerMaintenanceMode</s:exception></d:error>";
+    for (status, body) in [(503, maintenance), (429, "")] {
+        *s.odd.closed.lock().unwrap() = Some((status, body.to_string()));
+        assert!(matches!(c.check(), Err(Error::Offline(_))), "{status}");
+        assert!(
+            matches!(c.get("Plan.md"), Err(Error::Offline(_))),
+            "{status}"
+        );
+    }
+    // Any other 503, such as one folder whose storage is away, is that request's own error.
+    *s.odd.closed.lock().unwrap() = Some((503, "storage not available".into()));
+    assert!(matches!(c.get("Plan.md"), Err(Error::Other(_))));
+}
+
+#[test]
+fn any_nextcloud_address_a_person_has_leads_to_a_folder() {
+    let (_d, s) = server();
+    s.odd.nextcloud.store(true, Ordering::SeqCst);
+    fs::create_dir_all(s.root.join("Work/My notes")).unwrap();
+    let host = format!("http://127.0.0.1:{}", s.port);
+    let files = format!("{host}/remote.php/dav/files/kit");
+    for (typed, folder) in [
+        ("", "Notes"),
+        ("/", "Notes"),
+        ("/login", "Notes"),
+        ("/apps/files/files", "Notes"),
+        ("/apps/files/files/12?dir=/", "Notes"),
+        ("/index.php/apps/notes/", "Notes"),
+        (
+            "/apps/files/files/7?dir=/Work/My%20notes",
+            "Work/My%20notes",
+        ),
+        ("/remote.php/dav/", "Notes"),
+        ("/remote.php/dav/files/kit/", "Notes"),
+        ("/remote.php/webdav/", "Notes"),
+        ("/remote.php/webdav/Work", "Work"),
+        ("/remote.php/dav/files/kit/Work", "Work"),
+    ] {
+        let got = connect(&format!("{host}{typed}"), "kit", "app-pass-1");
+        assert_eq!(got, Ok(format!("{files}/{folder}")), "{typed}");
+    }
+    assert!(s.root.join("Notes").is_dir());
+    assert_eq!(connect(&host, "kit", "wrong"), Err(Error::Auth));
+    // A folder the browser showed is never made: a mistyped one is an error.
+    let gone = format!("{host}/apps/files/files?dir=/Nowhere");
+    assert!(connect(&gone, "kit", "app-pass-1").is_err());
+    assert!(!s.root.join("Nowhere").exists());
+}
+
+#[test]
+fn another_webdav_server_is_taken_at_its_word() {
+    let (_d, s) = server();
+    assert_eq!(connect(&s.url(), "kit", "app-pass-1"), Ok(s.url()));
+    let nowhere = format!("http://127.0.0.1:{}/elsewhere", s.port);
+    assert_eq!(connect(&nowhere, "kit", "app-pass-1"), Err(Error::NotFound));
+}
+
+#[test]
+fn an_overwrite_gets_a_new_revision_whatever_the_date_header_says() {
+    for skew in [1, 2, -1, -2, i64::MIN] {
+        let (_d, s) = server();
+        s.odd.etag_by_second.store(true, Ordering::SeqCst);
+        s.odd.date_skew.store(skew, Ordering::SeqCst);
+        let mut c = client(&s);
+        c.folder_etags = true;
+        start_of_a_second();
+        let first = c.put("Plan.md", b"- [ ] tent\n", &Cond::Absent).unwrap();
+        let second = c
+            .put("Plan.md", b"- [x] tent\n", &Cond::Match(first.clone()))
+            .unwrap();
+        assert_ne!(first, second, "skew {skew}");
+        assert_eq!(
+            c.put("Plan.md", b"- [ ] stove\n", &Cond::Match(first)),
+            Err(Error::Changed),
+            "skew {skew}"
+        );
+    }
+}
+
+/// With the probe's write refused, each write checks first and goes up beside the file, then moves
+/// over it.
+#[test]
+fn an_overwrite_gets_a_new_revision_when_conditions_are_checked_first() {
+    for skew in [0, -2] {
+        let (_d, s) = server();
+        s.odd.etag_by_second.store(true, Ordering::SeqCst);
+        s.odd.date_skew.store(skew, Ordering::SeqCst);
+        let mut c = client(&s);
+        c.folder_etags = true;
+        c.check_conditions_first(true);
+        start_of_a_second();
+        let first = c.put("Plan.md", b"one\n", &Cond::Absent).unwrap();
+        let second = c
+            .put("Plan.md", b"two\n", &Cond::Match(first.clone()))
+            .unwrap();
+        assert_ne!(first, second, "skew {skew}");
+    }
+}
+
+#[test]
+fn two_devices_lose_no_line_to_a_server_clock_that_is_behind() {
+    let (d, s) = server();
+    s.odd.etag_by_second.store(true, Ordering::SeqCst);
+    s.odd.date_skew.store(-1, Ordering::SeqCst);
+    let nextcloud = || {
+        let mut c = client(&s);
+        c.folder_etags = true;
+        c
+    };
+    let device = |name: &str| {
+        let root = d.path().join(name);
+        fs::create_dir_all(&root).unwrap();
+        let store = Store::open(&d.path().join(format!("{name}.db"))).unwrap();
+        Engine::new(&root, store, nextcloud())
+    };
+    let (mut a, mut b) = (device("a"), device("b"));
+    fs::write(a.root().join("Plan.md"), "start\n").unwrap();
+    a.sync().unwrap();
+    b.sync().unwrap();
+    let mut added = Vec::new();
+    for i in 0..3 {
+        start_of_a_second();
+        for (n, e) in [("a", &mut a), ("b", &mut b)] {
+            e.sync().unwrap();
+            let f = e.root().join("Plan.md");
+            let line = format!("{n}{i}");
+            fs::write(&f, format!("{}{line}\n", fs::read_to_string(&f).unwrap())).unwrap();
+            e.sync().unwrap();
+            added.push(line);
+        }
+    }
+    for _ in 0..2 {
+        a.sync().unwrap();
+        b.sync().unwrap();
+    }
+    // A clash keeps the other version in a copy, so every line is in some file.
+    let text: String = names(&s.root)
+        .iter()
+        .map(|n| fs::read_to_string(s.root.join(n)).unwrap())
+        .collect();
+    for line in added {
+        assert!(text.lines().any(|l| l == line), "{line} in {text}");
+    }
+}
+
+#[test]
+fn another_programs_save_in_the_same_second_is_seen_when_the_size_differs() {
+    let (d, s) = server();
+    s.odd.etag_by_second.store(true, Ordering::SeqCst);
+    let mut a = device(&d, "a", &s);
+    fs::write(a.root().join("Plan.md"), "one\n").unwrap();
+    a.sync().unwrap();
+    let served = s.root.join("Plan.md");
+    let when = fs::metadata(&served).unwrap().modified().unwrap();
+    fs::write(&served, "one\nfrom the web\n").unwrap();
+    let f = fs::File::options().write(true).open(&served).unwrap();
+    f.set_modified(when).unwrap();
+
+    let r = a.sync().unwrap();
+    assert_eq!(r.downloaded, ["Plan.md"], "{r:?}");
+    assert_eq!(
+        fs::read_to_string(a.root().join("Plan.md")).unwrap(),
+        "one\nfrom the web\n"
+    );
+    let r = a.sync().unwrap();
+    assert!(r.downloaded.is_empty() && r.uploaded.is_empty(), "{r:?}");
+}
+
+#[test]
+fn an_address_of_another_kind_is_never_replaced_by_the_notes_folder() {
+    let (_d, s) = server();
+    s.odd.nextcloud.store(true, Ordering::SeqCst);
+    fs::create_dir_all(s.root.join("Work")).unwrap();
+    let host = format!("http://127.0.0.1:{}", s.port);
+    for path in [
+        "/remote.php/dav/spaces/abc/Work",
+        "/remote.php/dav/public-files/tok/Work",
+        "/remote.php/dav/calendars/kit",
+        "/remote.php/dav/principals/users/kit",
+    ] {
+        let got = connect(&format!("{host}{path}"), "kit", "app-pass-1");
+        // The stand-in has no such folder, so it is an error; a server that has one gets the
+        // address as typed.
+        assert!(got.is_err(), "{path}: {got:?}");
+    }
+    assert!(!s.root.join("Notes").exists());
+}
+
+#[test]
+fn a_redirect_to_another_host_is_not_followed() {
+    use std::io::{Read, Write};
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = other.local_addr().unwrap().port();
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = asked.clone();
+    std::thread::spawn(move || {
+        for mut c in other.incoming().flatten() {
+            seen.store(true, Ordering::SeqCst);
+            let _ = c.read(&mut [0; 4096]);
+            let _ = c.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\nPlease sign in",
+            );
+        }
+    });
+    let (_d, s) = server();
+    let mut c = client(&s);
+    c.put("Plan.md", b"plan\n", &Cond::Absent).unwrap();
+    *s.odd.redirect_get.lock().unwrap() = Some(format!("http://localhost:{port}/login"));
+    let got = c.get("Plan.md");
+    assert!(matches!(got, Err(Error::Other(_))), "{got:?}");
+    assert!(!asked.load(Ordering::SeqCst));
 }

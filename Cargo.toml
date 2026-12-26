@@ -1,6 +1,6 @@
 [package]
 name = "cosmic-ext-jotmark"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Jotmark, a notes app for the COSMIC desktop that keeps Markdown files"
@@ -10,6 +10,7 @@ repository = "https://github.com/prestonbrown/cosmic-ext-jotmark"
 members = [".", "crates/cosmic-shortcuts", "crates/notes-core", "crates/notes-sync"]
 
 [dependencies]
+percent-encoding = "2"
 notes-core = { path = "crates/notes-core" }
 notes-sync = { path = "crates/notes-sync" }
 cosmic-shortcuts = { path = "crates/cosmic-shortcuts" }
@@ -25,6 +26,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 
 [dev-dependencies]
+base64 = "0.22"
 tempfile = "3"
 
 [profile.release]

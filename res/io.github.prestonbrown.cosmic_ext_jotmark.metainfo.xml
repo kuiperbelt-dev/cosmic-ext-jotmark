@@ -63,6 +63,16 @@
   </provides>
 
   <releases>
+    <release version="0.1.1" date="2026-12-26">
+      <description>
+        <ul>
+          <li>Connecting to Nextcloud is easier: its address, your user name and an app password</li>
+          <li>A changed app password can be entered again with Sign in…</li>
+          <li>Fixes a way a newer change could be written over when syncing with Nextcloud</li>
+          <li>Clearer messages when sync cannot connect</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-25">
       <description>
         <p>First version.</p>

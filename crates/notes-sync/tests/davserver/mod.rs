@@ -13,7 +13,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -28,6 +28,7 @@ pub struct DavServer {
     /// Drops the connection of the request this many requests from now (counting down to 0).
     pub drop_in: Arc<AtomicUsize>,
     pub odd: Arc<Odd>,
+    auth: Arc<Mutex<String>>,
 }
 
 /// Ways the server can misbehave.
@@ -64,6 +65,21 @@ pub struct Odd {
     /// Room for one file: a longer `PUT` removes the file it was writing over and gets 405, as
     /// rclone 1.60 does on a full disk.
     pub room: Mutex<Option<usize>>,
+    /// Nextcloud's local storage: a file's ETag stays as it is for every write within the same
+    /// second.
+    pub etag_by_second: AtomicBool,
+    /// Every request gets this status and body: Nextcloud in maintenance mode (503) or after too
+    /// many wrong passwords (429).
+    pub closed: Mutex<Option<(u16, String)>>,
+    /// Serves the folder as Nextcloud does: the account `kit`'s files under
+    /// `/remote.php/dav/files/kit/`, who signed in under `/remote.php/dav/`, and web pages that
+    /// answer 405 everywhere else.
+    pub nextcloud: AtomicBool,
+    /// Seconds the `Date` header is ahead of the clock that stamps the files, as behind a proxy
+    /// on another machine; `i64::MIN` leaves the header out.
+    pub date_skew: AtomicI64,
+    /// Every `GET` is redirected here.
+    pub redirect_get: Mutex<Option<String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +97,7 @@ pub enum GetEtag {
 }
 
 const PREFIX: &str = "/dav/";
+const FILES: &str = "/remote.php/dav/files/kit/";
 
 impl DavServer {
     /// Serves `root` at `http://127.0.0.1:PORT/dav/` for `user` with `password`.
@@ -97,13 +114,10 @@ impl DavServer {
         let requests = Arc::new(AtomicUsize::new(0));
         let drop_in = Arc::new(AtomicUsize::new(usize::MAX));
         let odd = Arc::new(Odd::default());
-        let auth = format!(
-            "Basic {}",
-            base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"))
-        );
+        let auth = Arc::new(Mutex::new(basic(user, password)));
         let ctx = Arc::new(Ctx {
             root: root.to_path_buf(),
-            auth,
+            auth: auth.clone(),
             offline: offline.clone(),
             requests: requests.clone(),
             drop_in: drop_in.clone(),
@@ -122,7 +136,13 @@ impl DavServer {
             requests,
             drop_in,
             odd,
+            auth,
         }
+    }
+
+    /// From the next request on, only this sign-in is taken.
+    pub fn set_password(&self, user: &str, password: &str) {
+        *self.auth.lock().unwrap() = basic(user, password);
     }
 
     pub fn url(&self) -> String {
@@ -143,9 +163,14 @@ impl DavServer {
     }
 }
 
+fn basic(user: &str, password: &str) -> String {
+    let both = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
+    format!("Basic {both}")
+}
+
 struct Ctx {
     root: PathBuf,
-    auth: String,
+    auth: Arc<Mutex<String>>,
     offline: Arc<AtomicBool>,
     requests: Arc<AtomicUsize>,
     drop_in: Arc<AtomicUsize>,
@@ -326,6 +351,24 @@ fn etag(p: &Path) -> Option<String> {
     }
 }
 
+/// A time as HTTP headers and `getlastmodified` write it.
+fn http_date(t: std::time::SystemTime) -> String {
+    chrono::DateTime::<chrono::Utc>::from(t)
+        .format("%a, %d %b %Y %H:%M:%S GMT")
+        .to_string()
+}
+
+fn second_etag(p: &Path) -> Option<String> {
+    let m = fs::metadata(p).ok()?;
+    let t = m
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    let name = notes_sync::engine::hash(p.to_string_lossy().as_bytes());
+    Some(format!("\"s{}-{}\"", t.as_secs(), &name[..8]))
+}
+
 type Reply = (u16, Vec<(String, String)>, Vec<u8>);
 
 fn plain(status: u16) -> Reply {
@@ -333,18 +376,32 @@ fn plain(status: u16) -> Reply {
 }
 
 fn handle(ctx: &Ctx, req: &Req) -> Reply {
-    if req.headers.get("authorization") != Some(&ctx.auth) {
+    if req.headers.get("authorization") != Some(&*ctx.auth.lock().unwrap()) {
         return (
             401,
             vec![("WWW-Authenticate".into(), "Basic realm=\"test\"".into())],
             Vec::new(),
         );
     }
+    if let Some((status, body)) = ctx.odd.closed.lock().unwrap().clone() {
+        return (status, Vec::new(), body.into_bytes());
+    }
+    if req.method == "GET"
+        && let Some(to) = ctx.odd.redirect_get.lock().unwrap().clone()
+    {
+        return (302, vec![("Location".into(), to)], Vec::new());
+    }
+    let nextcloud = ctx.odd.nextcloud.load(Ordering::SeqCst);
+    let prefix = if nextcloud { FILES } else { PREFIX };
+    if nextcloud && decode(&req.path).trim_end_matches('/') == "/remote.php/dav" {
+        let xml = "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>/remote.php/dav/</d:href><d:propstat><d:prop><d:current-user-principal><d:href>/remote.php/dav/principals/users/kit/</d:href></d:current-user-principal></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>";
+        return (207, Vec::new(), xml.as_bytes().to_vec());
+    }
     let Some(rel) = decode(&req.path)
-        .strip_prefix(PREFIX.trim_end_matches('/'))
+        .strip_prefix(prefix.trim_end_matches('/'))
         .map(|r| r.trim_matches('/').to_string())
     else {
-        return plain(404);
+        return plain(if nextcloud { 405 } else { 404 });
     };
     let fs_path = |rel: &str| {
         rel.split('/')
@@ -371,7 +428,13 @@ fn handle(ctx: &Ctx, req: &Req) -> Reply {
                 .is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_millis() < 1000))
             && p.is_file()
     };
-    let shown = |p: &Path| etag(p).map(|e| if young(p) { format!("W/{e}") } else { e });
+    let by_second = ctx.odd.etag_by_second.load(Ordering::SeqCst);
+    let shown = |p: &Path| {
+        if by_second && p.is_file() {
+            return second_etag(p);
+        }
+        etag(p).map(|e| if young(p) { format!("W/{e}") } else { e })
+    };
     let current = shown(&path);
     let ignore = ctx.odd.ignore_conditions.load(Ordering::SeqCst);
     let if_match_ok = match req.headers.get("if-match") {
@@ -388,7 +451,7 @@ fn handle(ctx: &Ctx, req: &Req) -> Reply {
         .lock()
         .unwrap()
         .clone()
-        .unwrap_or_else(|| PREFIX.to_string());
+        .unwrap_or_else(|| prefix.to_string());
     match req.method.as_str() {
         "PROPFIND" => {
             let Ok(m) = fs::metadata(&path) else {
@@ -447,17 +510,25 @@ fn handle(ctx: &Ctx, req: &Req) -> Reply {
                     }
                     _ => {}
                 }
+                let modified = fs::metadata(&p)
+                    .and_then(|m| m.modified())
+                    .map(http_date)
+                    .unwrap_or_default();
                 xml.push_str(&format!(
-                    "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:getetag>{}</d:getetag>{size}{rt}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
+                    "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:getetag>{}</d:getetag><d:getlastmodified>{modified}</d:getlastmodified>{size}{rt}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
                     shown(&p).unwrap_or_default().replace('"', "&quot;")
                 ));
             }
             xml.push_str("</d:multistatus>");
-            (
-                207,
-                vec![("Content-Type".into(), "application/xml".into())],
-                xml.into_bytes(),
-            )
+            let mut headers = vec![("Content-Type".into(), "application/xml".into())];
+            let skew = ctx.odd.date_skew.load(Ordering::SeqCst);
+            if skew != i64::MIN {
+                let now = std::time::SystemTime::now();
+                let by = std::time::Duration::from_secs(skew.unsigned_abs());
+                let date = if skew < 0 { now - by } else { now + by };
+                headers.push(("Date".into(), http_date(date)));
+            }
+            (207, headers, xml.into_bytes())
         }
         "GET" => match fs::read(&path) {
             Ok(_) if ctx.odd.no_get_etag.load(Ordering::SeqCst) && path.is_file() => {

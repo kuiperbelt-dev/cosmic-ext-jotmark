@@ -73,6 +73,12 @@ impl Account {
             .map_or(self.url.as_str(), |(_, r)| r);
         let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
         let path = path.trim_end_matches('/');
+        // Below a Nextcloud account's files, only the folder.
+        let path = path
+            .split_once("remote.php/dav/files/")
+            .and_then(|(_, account)| account.split_once('/'))
+            .map_or(path, |(_, folder)| folder);
+        let path = percent_encoding::percent_decode_str(path).decode_utf8_lossy();
         if path.is_empty() {
             host.to_string()
         } else {
@@ -103,12 +109,26 @@ pub enum Fail {
     ServerChanged,
     /// This folder went back to an older state (restored from a backup).
     VaultRestored,
+    /// The server's certificate is not one this computer trusts.
+    Certificate,
     /// Another run holds the database.
     Busy,
     Other(String),
 }
 
 impl Fail {
+    /// Why a new account's server did not take the connection.
+    pub fn connecting(e: &provider::Error) -> Fail {
+        match e {
+            provider::Error::Auth => Fail::SignIn,
+            provider::Error::Offline(why) if why.contains("invalid peer certificate") => {
+                Fail::Certificate
+            }
+            provider::Error::Offline(_) => Fail::Offline,
+            other => Fail::Other(other.to_string()),
+        }
+    }
+
     pub fn of(e: &engine::Error) -> Fail {
         match e {
             engine::Error::Remote(provider::Error::Offline(_)) => Fail::Offline,
@@ -132,6 +152,7 @@ impl Fail {
             Fail::ServerChanged => "the server folder went back or was replaced",
             Fail::VaultRestored => "the folder was restored",
             Fail::Busy => "another run is going",
+            Fail::Certificate => "certificate not trusted",
             Fail::Other(_) => "error",
         }
     }
@@ -355,6 +376,13 @@ mod tests {
             ..a
         };
         assert!(nc.provider("p").folder_etags);
+        // Nextcloud's own path says nothing: the folder is what a person knows it by.
+        assert_eq!(nc.label(), "cloud.example.test · /Notes");
+        let spaced = Account {
+            url: "https://example.test/cloud/remote.php/dav/files/kit/Work/My%20notes".into(),
+            ..nc
+        };
+        assert_eq!(spaced.label(), "example.test · /Work/My notes");
     }
 
     fn conflict(base: &str, local: &str, remote: &str) -> Conflict {

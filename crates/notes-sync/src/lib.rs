@@ -5,6 +5,8 @@
 //! - [`provider`]: what a service must offer; [`webdav`] and [`memory`] implement it.
 //! - [`engine`]: one sync run over a vault folder.
 
+#![cfg_attr(not(test), warn(clippy::print_stderr, clippy::print_stdout))]
+
 pub mod engine;
 pub mod memory;
 pub mod merge;

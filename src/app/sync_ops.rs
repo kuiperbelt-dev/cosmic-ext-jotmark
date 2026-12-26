@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cosmic::Application;
 use cosmic::app::Task;
@@ -15,6 +15,7 @@ use notes_sync::engine::Deletions;
 use notes_sync::merge::{Pick, merge3};
 use notes_sync::{Conflict, Engine, Store, secret};
 
+use super::sign_in::{SignIn, connect_error, keyring_label};
 use super::{App, Message, Nav, Pane, focus_dialog, log};
 use crate::fl;
 use crate::leave::Writing;
@@ -28,6 +29,10 @@ pub const SYNC_EVERY: Duration = Duration::from_secs(30);
 pub const SYNC_AFTER_SAVE: Duration = Duration::from_secs(2);
 /// How long removing an account can be undone.
 const REMOVE_AFTER: Duration = Duration::from_secs(8);
+/// How long after each refused sign-in in a row the timer tries again. One refusal can be a fault
+/// on the server's side; the tries stay well below the count at which a server turns a computer
+/// away. After the last one only Sync now or a new password tries.
+const RETRY_REFUSED: [u64; 4] = [60, 5 * 60, 30 * 60, 2 * 60 * 60];
 const CLEARING_RETRY: Duration = Duration::from_millis(500);
 
 /// Combines an outside edit with the text being saved; `None` when they clash.
@@ -49,8 +54,16 @@ pub enum SyncMsg {
     AccountUser(String),
     AccountPassword(String),
     AccountConnect,
-    AccountChecked(Result<(), crate::syncing::Fail>),
+    AccountChecked(Result<String, crate::syncing::Fail>),
     AccountSaved(Result<(), String>),
+    /// Ask for a new password for the account the server turned away.
+    SignInShow,
+    SignInPassword(String),
+    SignInSubmit,
+    /// The server's answer to the try with this number.
+    SignInChecked(u64, Result<(), crate::syncing::Fail>),
+    SignInStored(Box<Account>, String, Result<(), String>),
+    SignInCancel,
     AccountRemove,
     AccountRemoveUndo,
     /// Connect again, once a removed account's files are gone.
@@ -109,11 +122,16 @@ pub struct SyncUi {
     /// The open note's merged changes are listed.
     pub show_merge: bool,
     pub conflict: Option<ConflictView>,
+    /// Refused sign-ins since the last run that got through.
+    pub refused: usize,
+    /// When the timer may try a refused sign-in again.
+    pub retry_at: Option<Instant>,
     pub form_url: String,
     pub form_user: String,
     pub form_password: String,
     pub form_busy: bool,
     pub form_error: Option<String>,
+    pub sign_in: Option<SignIn>,
     /// Run the engine on the window's thread and answer at once (tests).
     pub inline: bool,
     /// What the last run would have deleted, waiting for the user.
@@ -376,6 +394,17 @@ impl App {
         })
     }
 
+    /// A sync nobody asked for, by the timer or after a save. After a refused sign-in it waits:
+    /// each try with a wrong password counts against this computer, and after some the server
+    /// turns away every sign-in from it.
+    fn sync_unasked(&mut self) -> Task<Message> {
+        let due = self.s.retry_at.is_some_and(|t| Instant::now() >= t);
+        if self.s.status == Some(Status::SignIn) && !due {
+            return Task::none();
+        }
+        self.start_sync()
+    }
+
     pub(super) fn start_sync(&mut self) -> Task<Message> {
         let Some(engine) = self.s.engine.clone() else {
             return Task::none();
@@ -415,7 +444,7 @@ impl App {
     }
 
     /// Runs `f` on the engine off the window's thread, then shows the state after it.
-    fn on_engine(
+    pub(super) fn on_engine(
         &mut self,
         then: Then,
         f: impl FnOnce(&mut Engine<Remote>) -> Result<(), String> + Send + 'static,
@@ -494,8 +523,17 @@ impl App {
                     | Fail::ServerChanged
                     | Fail::VaultRestored,
                 ) => Status::Paused,
-                Some(Fail::Other(_) | Fail::Busy) => Status::Failed,
+                Some(Fail::Other(_) | Fail::Busy | Fail::Certificate) => Status::Failed,
             });
+            match self.s.status {
+                Some(Status::SignIn) => {
+                    let pause = RETRY_REFUSED.get(self.s.refused);
+                    self.s.retry_at = pause.map(|s| Instant::now() + Duration::from_secs(*s));
+                    self.s.refused += 1;
+                }
+                Some(Status::Synced(_)) => (self.s.refused, self.s.retry_at) = (0, None),
+                _ => {}
+            }
         } else if let Some(Fail::Other(_)) = o.fail {
             log("a sync change could not be made");
         }
@@ -565,9 +603,9 @@ impl App {
 
     pub(super) fn on_sync_message(&mut self, message: SyncMsg) -> Task<Message> {
         match message {
-            SyncMsg::Due(g) if g == self.s.gen_ => return self.start_sync(),
+            SyncMsg::Due(g) if g == self.s.gen_ => return self.sync_unasked(),
             SyncMsg::Due(_) => {}
-            SyncMsg::Tick => return self.start_sync(),
+            SyncMsg::Tick => return self.sync_unasked(),
             SyncMsg::Now => {
                 self.s.ask_open = self.s.ask.is_some() || self.s.stop.is_some();
                 let focus = if self.s.ask_open {
@@ -646,7 +684,8 @@ impl App {
                 } else {
                     Task::none()
                 };
-                if std::mem::take(&mut self.s.again) {
+                // What asked for another run while this one was out does not cut a pause short.
+                if std::mem::take(&mut self.s.again) && self.s.status != Some(Status::SignIn) {
                     return Task::batch([focus, self.start_sync()]);
                 }
                 return focus;
@@ -671,8 +710,9 @@ impl App {
             SyncMsg::AccountUser(t) => self.s.form_user = t,
             SyncMsg::AccountPassword(t) => self.s.form_password = t,
             SyncMsg::AccountConnect => {
+                self.s.form_url = notes_sync::webdav::with_scheme(&self.s.form_url);
                 let acct = Account {
-                    url: self.s.form_url.trim().to_string(),
+                    url: self.s.form_url.clone(),
                     user: self.s.form_user.trim().to_string(),
                     vault: self.vault.root().to_path_buf(),
                 };
@@ -692,11 +732,8 @@ impl App {
                 let pw = self.s.form_password.clone();
                 return Task::future(async move {
                     let r = tokio::task::spawn_blocking(move || {
-                        acct.provider(&pw).check().map_err(|e| match e {
-                            notes_sync::provider::Error::Auth => Fail::SignIn,
-                            notes_sync::provider::Error::Offline(_) => Fail::Offline,
-                            other => Fail::Other(other.to_string()),
-                        })
+                        notes_sync::webdav::connect(&acct.url, &acct.user, &pw)
+                            .map_err(|e| Fail::connecting(&e))
                     })
                     .await
                     .unwrap_or_else(|e| Err(Fail::Other(e.to_string())));
@@ -704,34 +741,27 @@ impl App {
                 });
             }
             SyncMsg::AccountChecked(r) => match r {
-                Ok(()) => {
+                Ok(url) => {
                     log("the WebDAV account answered");
+                    // The folder found is what is saved and shown.
+                    self.s.form_url = url;
                     let acct = Account {
                         url: self.s.form_url.trim().to_string(),
                         user: self.s.form_user.trim().to_string(),
                         vault: self.vault.root().to_path_buf(),
                     };
-                    let (id, label, pw) = (acct.id(), acct.label(), self.s.form_password.clone());
+                    let (id, label) = (acct.id(), keyring_label(&acct));
+                    let pw = self.s.form_password.clone();
                     self.finish_removal(Some(&id));
                     return Task::future(async move {
-                        let r = secret::store(
-                            crate::APP_ID,
-                            &id,
-                            &format!("{}: {label}", crate::DISPLAY_NAME),
-                            &pw,
-                        )
-                        .await;
+                        let r = secret::store(crate::APP_ID, &id, &label, &pw).await;
                         cosmic::Action::App(Message::Sync(SyncMsg::AccountSaved(r)))
                     });
                 }
                 Err(f) => {
                     log("the WebDAV account did not answer");
                     self.s.form_busy = false;
-                    self.s.form_error = Some(match f {
-                        Fail::SignIn => crate::fl!("webdav-auth-failed"),
-                        Fail::Offline => crate::fl!("webdav-unreachable"),
-                        _ => crate::fl!("webdav-not-dav"),
-                    });
+                    self.s.form_error = Some(connect_error(&f));
                 }
             },
             SyncMsg::AccountSaved(r) => {
@@ -751,6 +781,18 @@ impl App {
                     return self.sync_with(remote);
                 }
             }
+            SyncMsg::SignInShow => return self.show_sign_in(),
+            SyncMsg::SignInPassword(t) => {
+                if let Some(s) = self.s.sign_in.as_mut().filter(|s| !s.busy) {
+                    s.password = t;
+                }
+            }
+            SyncMsg::SignInSubmit => return self.submit_sign_in(),
+            SyncMsg::SignInChecked(seq, r) => return self.sign_in_checked(seq, r),
+            SyncMsg::SignInStored(account, pw, r) => {
+                return self.sign_in_stored(*account, pw, r);
+            }
+            SyncMsg::SignInCancel => self.s.sign_in = None,
             SyncMsg::AccountRemove => return self.remove_account(),
             SyncMsg::AccountRemoveUndo => return self.undo_removal(),
             SyncMsg::Retry => return self.sync_init(),

@@ -70,6 +70,8 @@ Open it with File > Quick Note, from the app's launcher entry, or with `cosmic-e
 
 To open it with Super+Alt+N, choose **Set up** on the line Jotmark shows the first time, or in Settings under Quick Note. If something else already uses that key, Jotmark leaves it alone. **Remove** in Settings puts the key back as it was.
 
+The Flatpak cannot set up the key itself. Add a custom shortcut in COSMIC Settings, under Keyboard, with the command `flatpak run io.github.prestonbrown.cosmic_ext_jotmark quick-note`.
+
 ## Importing from Google Keep
 
 1. Go to Google Takeout, choose only Keep, and download the export.
@@ -93,12 +95,20 @@ Jotmark can keep your notes folder the same as a folder on a WebDAV server, such
 
 ![Sync settings](images/sync-settings.png)
 
-1. Make an app password on your server if it offers them.
-2. Open Settings (Ctrl+,). Under Sync, enter the folder's address, your user name and the password, and press **Connect**.
+For Nextcloud:
 
-For Nextcloud the address looks like `https://cloud.example.org/remote.php/dav/files/NAME/Notes`. The address must start with `https://`, and must not contain the user name or password.
+1. Make an app password for Jotmark. In Nextcloud in your browser, click your picture at the top right, choose **Personal settings**, then **Security**. At the bottom of the page, type a name such as `Jotmark` and press **Create new app password**. Nextcloud shows a user name and a password.
+2. In Jotmark, open Settings (Ctrl+,). Under Sync, fill in:
+   - **Server address:** your Nextcloud's address, such as `cloud.example.org`. The address from your browser works too.
+   - **User name:** the one Nextcloud showed with the app password. It may not be your email address.
+   - **App password:** the password Nextcloud showed.
+3. Press **Connect**.
 
-Tested with Apache and rclone. Nextcloud speaks the same WebDAV but has not been tried yet.
+Your notes go in the folder `Notes` in Nextcloud, which is made if it is missing. To use another folder, open it in Nextcloud's Files, copy the address from the browser and use that as the server address.
+
+For any other WebDAV server, type the full address of the folder. The address must use `https://`, and must not contain the user name or password.
+
+Tested with Nextcloud 35, Apache and rclone.
 
 The app syncs a moment after you save, and every half minute, while its window is open. The sidebar shows whether it is synced, offline or waiting. Changes made while offline go up when the server is reachable again. Files and folders whose names start with a dot are not synced. After you rename or move a folder, the old one can stay on the server, empty.
 
@@ -190,7 +200,7 @@ Tab moves between buttons and fields.
 
 **A note does not show up.** Only files ending in `.md` are notes, and names starting with a dot are skipped.
 
-**Sync says Sign-in refused.** Check the user name. Make a new app password, remove the account and add it again.
+**Sync says Sign-in refused.** The server no longer takes your app password, for example because you removed it on the server. Make a new one, press **Sign in…** (under the folders in the sidebar, or in Settings under Sync), and type it. Your notes are not copied again. If the user name or address was wrong, remove the account and connect again.
 
 **Sync says some files did not sync.** Settings lists each one with the reason, such as a full or locked server.
 

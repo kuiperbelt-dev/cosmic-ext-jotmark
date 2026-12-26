@@ -1055,8 +1055,9 @@ dependencies = [
 
 [[package]]
 name = "cosmic-ext-jotmark"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "cosmic-shortcuts",
  "futures",
@@ -1066,6 +1067,7 @@ dependencies = [
  "libcosmic",
  "notes-core",
  "notes-sync",
+ "percent-encoding",
  "rust-embed",
  "serde",
  "tempfile",
