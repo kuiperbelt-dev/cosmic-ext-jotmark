@@ -70,6 +70,7 @@
           <li>A changed app password can be entered again with Sign in…</li>
           <li>Fixes a way a newer change could be written over when syncing with Nextcloud</li>
           <li>Clearer messages when sync cannot connect</li>
+          <li>Double-clicking an entry in a menu no longer closes the app</li>
         </ul>
       </description>
     </release>
