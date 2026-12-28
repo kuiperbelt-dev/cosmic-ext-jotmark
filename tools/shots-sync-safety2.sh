@@ -21,7 +21,8 @@ check() {
 SERVED=$WORK/served
 PORT=$((20000 + RANDOM % 20000))
 "$DAV" "$SERVED" "$PORT" kit app-pass-1 > "$WORK/dav.log" 2>&1 &
-GUI_PIDS+=("$!")
+DAV_PID=$!
+GUI_PIDS+=("$DAV_PID")
 for _ in $(seq 50); do grep -q http "$WORK/dav.log" && break; sleep 0.1; done
 URL=$(head -1 "$WORK/dav.log")
 
@@ -48,19 +49,23 @@ wait_runs() {
 sync_now() {
     chord ctrl comma
     sleep 1
-    click "${SYNCNOW_X:-989}" "${SYNCNOW_Y:-448}"
+    # The server is held until the click is done, so the run starts from a settled window.
+    kill -STOP "$DAV_PID"
+    click "${SYNCNOW_X:-989}" "${SYNCNOW_Y:-469}"
+    click "${CLOSE_X:-1007}" "${CLOSE_Y:-88}"
+    kill -CONT "$DAV_PID"
 }
 
 # Connect, as in e2e-m4.sh
 chord ctrl comma
 sleep 1.5
-click "${URL_X:-943}" "${URL_Y:-394}"
+click "${URL_X:-943}" "${URL_Y:-415}"
 typed "$URL"
-click "${USER_X:-943}" "${USER_Y:-489}"
+click "${USER_X:-943}" "${USER_Y:-510}"
 typed "kit"
-click "${PASS_X:-943}" "${PASS_Y:-539}"
+click "${PASS_X:-943}" "${PASS_Y:-560}"
 typed "app-pass-1"
-click "${CONNECT_X:-992}" "${CONNECT_Y:-589}"
+click "${CONNECT_X:-992}" "${CONNECT_Y:-635}"
 check "the first sync ran" wait_for "$WORK/app.log" "sync done" 20
 sleep 1.5
 chord ctrl comma
@@ -92,8 +97,6 @@ check "the merge ran" wait_runs "$n"
 sleep 2
 check "the server has the edit again" grep -q "Tile samples arrive Friday" "$SERVED/$NOTE"
 check "the older text is a conflict copy" test -f "$VAULT/Home/Kitchen renovation (conflict $(date +%F)).md"
-chord ctrl comma
-sleep 1
 
 # 2. This folder goes back to a backup taken before a change from another device
 cp -a "$VAULT" "$WORK/vault-backup"
@@ -102,8 +105,6 @@ n=$(runs_done)
 sync_now
 check "the change came down" wait_runs "$n"
 check "the note has the change" grep -q "electrician comes Monday" "$VAULT/$NOTE"
-chord ctrl comma
-sleep 1
 cp -a "$WORK/vault-backup/." "$VAULT/"
 sync_now
 check "the run stopped to ask" wait_for "$WORK/app.log" "the folder was restored" 20

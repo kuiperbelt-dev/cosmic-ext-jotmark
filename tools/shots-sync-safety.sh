@@ -21,7 +21,8 @@ check() {
 SERVED=$WORK/served
 PORT=$((20000 + RANDOM % 20000))
 "$DAV" "$SERVED" "$PORT" kit app-pass-1 > "$WORK/dav.log" 2>&1 &
-GUI_PIDS+=("$!")
+DAV_PID=$!
+GUI_PIDS+=("$DAV_PID")
 for _ in $(seq 50); do grep -q http "$WORK/dav.log" && break; sleep 0.1; done
 URL=$(head -1 "$WORK/dav.log")
 
@@ -38,19 +39,23 @@ sleep 3
 sync_now() {
     chord ctrl comma
     sleep 1
-    click "${SYNCNOW_X:-989}" "${SYNCNOW_Y:-448}"
+    # The server is held until the settings are closed, so a question comes up over the notes alone.
+    kill -STOP "$DAV_PID"
+    click "${SYNCNOW_X:-989}" "${SYNCNOW_Y:-469}"
+    click "${CLOSE_X:-1007}" "${CLOSE_Y:-88}"
+    kill -CONT "$DAV_PID"
 }
 
 # Connect, as in e2e-m4.sh
 chord ctrl comma
 sleep 1.5
-click "${URL_X:-943}" "${URL_Y:-394}"
+click "${URL_X:-943}" "${URL_Y:-415}"
 typed "$URL"
-click "${USER_X:-943}" "${USER_Y:-489}"
+click "${USER_X:-943}" "${USER_Y:-510}"
 typed "kit"
-click "${PASS_X:-943}" "${PASS_Y:-539}"
+click "${PASS_X:-943}" "${PASS_Y:-560}"
 typed "app-pass-1"
-click "${CONNECT_X:-992}" "${CONNECT_Y:-589}"
+click "${CONNECT_X:-992}" "${CONNECT_Y:-635}"
 check "the first sync ran" wait_for "$WORK/app.log" "sync done" 20
 sleep 1.5
 chord ctrl comma
@@ -81,8 +86,6 @@ sleep 1.5
 shot "$OUTD/sync-failed-files.png"
 chmod 644 "$VAULT/Home/Contractor quotes.md"
 check "the server kept the note" test -f "$SERVED/Home/Contractor quotes.md"
-chord ctrl comma
-sleep 1
 
 # 3. The folder emptied, as when a drive is not mounted and an empty folder stands in its place
 find "$VAULT" -mindepth 1 -maxdepth 1 ! -name .obsidian -exec rm -rf {} +

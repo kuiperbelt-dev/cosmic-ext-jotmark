@@ -17,6 +17,7 @@ GUI_PIDS=()
 VD_UP=0
 
 # gui_init THEME(dark|light) WIDTHxHEIGHT
+# SCALE=2 draws the same window with twice the pixels, for pictures. The size and the pointer stay in logical pixels.
 gui_init() {
     local theme=${1:-dark} size=${2:-1100x720}
     command -v vdesk > /dev/null || gdie "vdesk is not installed"
@@ -35,8 +36,10 @@ gui_init() {
     # NEW_EDITOR=0 runs any of the scripts with the old editor.
     echo -n "$([ "${NEW_EDITOR:-1}" = 1 ] && echo true || echo false)" > "$app_conf/new_editor"
     "$GUI_HERE/make-demo-vault.sh" "$VAULT"
-    vdesk start "$size" > /dev/null
+    local k=${SCALE:-1}
+    vdesk start "$((${size%x*} * k))x$((${size#*x} * k))" > /dev/null
     VD_UP=1
+    [ "$k" = 1 ] || vdesk sh swaymsg output HEADLESS-1 scale "$k" > /dev/null
     local envf=$XDG_RUNTIME_DIR/vdesk-$VDESK_NAME/env
     SOCK=$XDG_RUNTIME_DIR/$(sed -n 's/^WAYLAND_DISPLAY=//p' "$envf")
     VD_BUS=$(sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p' "$envf")
