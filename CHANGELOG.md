@@ -1,5 +1,10 @@
 # Jotmark changelog
 
+## 0.1.3 (2026-12-28)
+
+- **+ New** is at the top of the list now.
+- Quick Note looks like a note while you write in it: real check boxes, headings and lists, and no Markdown signs.
+
 ## 0.1.2 (2026-12-28)
 
 - Notes now look finished while you write: no Markdown signs, and you write right in the note. Buttons, menus and

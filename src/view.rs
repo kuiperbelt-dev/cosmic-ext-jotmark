@@ -197,9 +197,9 @@ pub fn header_center(app: &App) -> Vec<Element<'_, Message>> {
     }
 }
 
-/// The right end of the header: the magnifier of a narrow window, and New.
+/// The right end of the header: the magnifier of a narrow window.
 pub fn header_end(app: &App) -> Vec<Element<'static, Message>> {
-    let mut v = Vec::with_capacity(2);
+    let mut v = Vec::with_capacity(1);
     // It stays while the box is open, so the header keeps its places. Over a note the back button's pane has no list
     // to search, and the menus need the room.
     let narrow = !matches!(app.search_form(), search::Form::Header(_));
@@ -209,12 +209,6 @@ pub fn header_end(app: &App) -> Vec<Element<'static, Message>> {
             Message::Menu(MenuAction::Find),
         ));
     }
-    v.push(
-        button::standard(fl!("new-button"))
-            .leading_icon(icon::from_name("list-add-symbolic").size(16))
-            .on_press_maybe((!app.folder_missing()).then_some(Message::NewNote))
-            .into(),
-    );
     v
 }
 
@@ -449,6 +443,9 @@ fn list_title(app: &App) -> String {
     }
 }
 
+/// The height of a line of the list's title.
+const TITLE_LINE: f32 = 30.0;
+
 fn note_list(app: &App) -> Element<'_, Message> {
     if app.nav == Nav::Trash {
         return crate::panels::trash_list(app);
@@ -457,29 +454,38 @@ fn note_list(app: &App) -> Element<'_, Message> {
         return crate::sync_view::conflict_list(app);
     }
     let sp = theme::spacing();
-    let count = app
-        .rows
-        .iter()
-        .filter(|r| matches!(r, Row::Note(_)))
-        .count();
+    let empty = !app.rows.iter().any(|r| matches!(r, Row::Note(_)));
+    // A list without notes offers the first one in its middle.
+    let offered = empty && app.query.trim().is_empty();
+    let new = button::standard(fl!("new-button"))
+        .leading_icon(icon::from_name("list-add-symbolic").size(16))
+        .on_press_maybe((!app.folder_missing()).then_some(Message::NewNote));
     let head = row::with_capacity(2)
         .align_y(Alignment::Center)
         .spacing(sp.space_xs)
         .push(one_line(text::title4(list_title(app))).width(Length::Fill))
-        .push(text::caption(fl!("notes-count", count = count)).class(theme::Text::Custom(muted)));
-    let mut top = column::with_capacity(3).spacing(sp.space_xxxs);
-    top = top.push(container(head).padding([sp.space_xs, sp.space_s]));
+        .push_maybe((!offered).then_some(new));
+    let head = container(head)
+        .padding([0, sp.space_s])
+        .center_y(Length::Fixed(TITLE_LINE + 2.0 * f32::from(sp.space_xs)));
+    let mut top = column::with_capacity(2).spacing(sp.space_xxxs);
     if app.offers_quick_key() {
         top = top.push(crate::panels::quick_key_offer());
     }
-    if count == 0 {
+    let below: Element<'_, Message> = if empty {
         // The page stands in the middle of what is left, which a list that scrolls has no measure of.
-        return top.push(empty_list(app)).height(Length::Fill).into();
-    }
-    let rows = crate::kept::kept(app.list_key(), || note_rows(app));
-    widget::scrollable(top.push(rows))
-        .id(app.list_id.clone())
-        .height(Length::Fill)
+        top.push(empty_list(app)).height(Length::Fill).into()
+    } else {
+        let rows = crate::kept::kept(app.list_key(), || note_rows(app));
+        widget::scrollable(top.push(rows))
+            .id(app.list_id.clone())
+            .height(Length::Fill)
+            .into()
+    };
+    column::with_capacity(2)
+        .spacing(sp.space_xxxs)
+        .push(head)
+        .push(below)
         .into()
 }
 

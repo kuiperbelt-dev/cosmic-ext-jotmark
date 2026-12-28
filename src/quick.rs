@@ -7,23 +7,22 @@ use std::time::Duration;
 
 use chrono::Local;
 use cosmic::app::{Core, Task};
-use cosmic::iced::widget::text_editor::{Action, Binding, Content, Edit, KeyPress, Status};
 use cosmic::iced::{Length, Size, Subscription};
 use cosmic::widget::{self, column, container, text};
 use cosmic::{Application, ApplicationExt, Element, theme};
-use notes_core::markdown;
+use cosmic_ext_markdown::{Action, Binding, Command, Edit, KeyPress, Status};
 use notes_core::quick::Draft;
 
 use crate::app::clean;
 use crate::app::unsaved::{RETRY_EVERY, Why};
 use crate::app::{DIALOG_FOCUS, MenuAction, log, starts_on};
 use crate::clip_read::Found;
-use crate::editing;
 use crate::fl;
-use crate::highlight::{self, MarkdownHighlighter};
 use crate::keymap::{self, Does, EditorKey};
+use crate::page_view;
 use crate::pending::{Pastes, kept};
 use crate::settings::Config;
+use crate::text::OnePage;
 
 /// A window of one size is one COSMIC floats, also on a tiled workspace.
 const SIZE: (f32, f32) = (460.0, 340.0);
@@ -38,11 +37,6 @@ pub enum Message {
     Edit(Action),
     Paste,
     Pasted(Found<String>),
-    Enter,
-    ToggleChecklist,
-    Indent {
-        out: bool,
-    },
     ToggleCheck,
     /// Keep the text as a draft, unless there was a newer change.
     Draft(u64),
@@ -67,7 +61,7 @@ pub enum Message {
 pub struct QuickNote {
     core: Core,
     vault: PathBuf,
-    content: Content,
+    text: OnePage,
     editor_id: widget::Id,
     /// Why the last save did not work; cleared by typing.
     failed: Option<Why>,
@@ -106,12 +100,13 @@ impl QuickNote {
         // Read now: the folder may have been renamed while the window was open.
         let config = Config::load();
         let folder = config.quick_folder(&self.vault);
-        match notes_core::quick::save(&self.vault, folder, &self.content.text(), Local::now()) {
+        match notes_core::quick::save(&self.vault, folder, &self.text.content.text(), Local::now())
+        {
             Ok(saved) => {
                 if saved.is_some() {
                     log("a quick note was saved");
                 }
-                self.content = Content::new();
+                self.text = OnePage::new("", false);
                 if let Some(d) = self.draft.take() {
                     d.discard();
                 }
@@ -127,7 +122,7 @@ impl QuickNote {
 
     /// Writes the draft. Returns whether the text is safe.
     fn keep_draft(&mut self) -> bool {
-        let text = self.content.text();
+        let text = self.text.content.text();
         if self.draft.is_none() {
             if text.trim().is_empty() {
                 return true;
@@ -191,20 +186,15 @@ fn key_binding(kp: KeyPress) -> Option<Binding<Message>> {
     if !matches!(kp.status, Status::Focused { .. }) {
         return None;
     }
-    if let Some(Does::Editor(k)) = find(|d| matches!(d, Does::Editor(_))) {
-        return Some(Binding::Custom(match k {
-            EditorKey::ToggleCheck => Message::ToggleCheck,
-            EditorKey::Continue => Message::Enter,
-            EditorKey::Indent => Message::Indent { out: false },
-            EditorKey::Outdent => Message::Indent { out: true },
-        }));
+    if find(|d| d == Does::Editor(EditorKey::ToggleCheck)).is_some() {
+        return Some(Binding::Custom(Message::ToggleCheck));
     }
-    match find(|d| d == Does::Menu(MenuAction::Checklist)) {
-        Some(_) => Some(Binding::Custom(Message::ToggleChecklist)),
-        None => match keymap::editing(kp)? {
-            Binding::Paste => Some(Binding::Custom(Message::Paste)),
-            other => Some(other),
-        },
+    if find(|d| d == Does::Menu(MenuAction::Checklist)).is_some() {
+        return Some(Binding::Action(Action::Format(Command::CheckList)));
+    }
+    match keymap::writing_action(&kp.key, &kp.physical_key, kp.modifiers) {
+        Some(MenuAction::Format(c)) => Some(Binding::Action(Action::Format(c))),
+        _ => Binding::from_key_press(kp),
     }
 }
 
@@ -240,7 +230,7 @@ impl Application for QuickNote {
         let mut app = QuickNote {
             core,
             vault,
-            content: Content::new(),
+            text: OnePage::new("", false),
             editor_id,
             failed: None,
             ask: false,
@@ -321,13 +311,16 @@ impl Application for QuickNote {
 
     fn view(&self) -> Element<'_, Message> {
         let sp = theme::spacing();
-        let editor = cosmic::iced::widget::text_editor(&self.content)
+        let editor = page_view::written(&self.text)
             .id(self.editor_id.clone())
             .placeholder(fl!("quick-note-placeholder"))
             .on_action(Message::Edit)
+            .on_paste(Message::Paste)
             .key_binding(key_binding)
-            .highlight_with::<MarkdownHighlighter>((), highlight::format)
-            .style(crate::view::editor_style)
+            // Pictures and cards are drawn once the note is open in the main window.
+            .embed(|e| text::body(e.text).into())
+            // The keyboard stays with what is behind the question.
+            .read_only(self.ask)
             .height(Length::Fill);
         let note = if let Some(why) = &self.failed {
             let line = why.line();
@@ -358,17 +351,16 @@ impl QuickNote {
     fn on_message(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Edit(a) => {
-                let edit = a.is_edit();
-                self.content.perform(a);
-                if edit {
+                if self.text.perform(a) {
                     self.failed = None;
                     self.slow = false;
                     return self.changed();
                 }
             }
             Message::Paste => {
-                let selected = editing::span(&self.content);
-                self.pastes.add(0, self.content.text(), Some(selected));
+                let selected = self.text.caret_span();
+                let text = self.text.content.text();
+                self.pastes.add(0, text, Some(selected));
                 return crate::clip_read::read().map(|t| cosmic::Action::App(Message::Pasted(t)));
             }
             Message::Pasted(text) => {
@@ -380,22 +372,10 @@ impl QuickNote {
                 }
                 return edit;
             }
-            Message::Enter => {
-                editing::enter_in(&mut self.content);
-                return self.changed();
-            }
-            Message::Indent { out } => {
-                if editing::indent(&mut self.content, out) {
+            Message::ToggleCheck => {
+                if self.text.toggle_check() {
                     return self.changed();
                 }
-            }
-            Message::ToggleChecklist => {
-                self.on_line(markdown::toggle_checklist);
-                return self.changed();
-            }
-            Message::ToggleCheck => {
-                self.on_line(|l| markdown::toggle_check(l).unwrap_or_else(|| l.to_string()));
-                return self.changed();
             }
             Message::Draft(n) => {
                 if n == self.changes {
@@ -438,7 +418,7 @@ impl QuickNote {
             }
             Message::PasteOverdue => {}
             Message::FocusCancel => return widget::button::focus(DIALOG_FOCUS.clone()),
-            Message::CopyText => return cosmic::iced::clipboard::write(self.content.text()),
+            Message::CopyText => return cosmic::iced::clipboard::write(self.text.content.text()),
             Message::CloseCancel => {
                 self.ask = false;
                 return widget::text_input::focus(self.editor_id.clone());
@@ -461,37 +441,24 @@ impl QuickNote {
     /// Puts what was copied where it was asked for. Keys typed right after Ctrl+V follow it, and a selection made
     /// since stays.
     fn put_in(&mut self, text: Option<String>) -> Task<Message> {
-        let user = editing::span(&self.content);
-        let before = self.content.text();
+        let user = self.text.caret_span();
+        let before = self.text.content.text();
         let (Some(paste), Some(text)) = (self.pastes.take(0), text) else {
             return Task::none();
         };
         let (place, keep) = paste.place(&before, user);
-        editing::select(&mut self.content, place);
-        self.content
-            .perform(Action::Edit(Edit::Paste(Arc::new(text))));
-        let after = self.content.text();
+        self.text.place();
+        self.text.select_span(place);
+        self.text.perform(Action::Edit(Edit::Paste(Arc::new(text))));
+        let after = self.text.content.text();
         if keep {
             let kept = kept(user, place, before.len(), after.len());
-            editing::select(&mut self.content, kept);
+            self.text.select_span(kept);
         }
-        let caret = editing::span(&self.content);
+        let caret = self.text.caret_span();
         self.pastes.go_on(&after, caret);
         self.failed = None;
         self.changed()
-    }
-
-    fn on_line(&mut self, f: impl Fn(&str) -> String) {
-        let line = self.content.cursor().position.line;
-        let old = self
-            .content
-            .line(line)
-            .map(|l| l.text.to_string())
-            .unwrap_or_default();
-        let new = f(&old);
-        if new != old {
-            editing::replace_line(&mut self.content, line, &new);
-        }
     }
 }
 
@@ -553,7 +520,7 @@ mod tests {
         typed(&mut a, "Do not lose me");
         let _ = a.update(Message::Finish);
         assert!(a.failed.is_some());
-        assert_eq!(a.content.text().trim_end(), "Do not lose me");
+        assert_eq!(a.text.content.text().trim_end(), "Do not lose me");
         let _ = a.update(Message::Closed);
         drop(a);
         std::fs::remove_file(d.path().join("vault")).expect("remove");
@@ -582,7 +549,7 @@ mod tests {
         typed(&mut a, "Before the crash");
         let _ = a.update(Message::Draft(a.changes));
         // Only the lock goes, as when the process is killed.
-        a.content = Content::new();
+        a.text = OnePage::new("", false);
         a.draft = None;
         let flags = crate::app::Cli {
             flags: crate::app::Flags {

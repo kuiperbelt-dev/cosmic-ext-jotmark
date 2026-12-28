@@ -230,7 +230,7 @@ later) and every 30 s; the window keeps only what the last run reported.
 
 ## The old editor
 
-This is the editor of a note when **New editor** is off, and of Quick Note.
+This is the editor of a note when **New editor** is off. Quick Note always has the new one.
 
 A note opens in the rich view (`src/rich.rs`, built from `notes_core::blocks`): drawn checkboxes, tables, pictures and
 links. Text is typed in the Markdown view (Ctrl+Shift+M), since the text editor cannot hide characters or vary the font

@@ -97,17 +97,22 @@ fn element<'a>(app: &'a App, e: &Embedded) -> Element<'a, Message> {
     }
 }
 
-fn plain<'a>(app: &'a App, note: &'a OnePage) -> Editor<'a, Message> {
+/// A note's text as it looks in every window.
+pub fn written<M: Clone + 'static>(note: &OnePage) -> Editor<'_, M> {
     let editor = Editor::new(&note.content)
-        .on_link(|l| Message::Page(PageMsg::Open(l.into())))
         .padding(Padding::ZERO.right(BAR))
-        .first_line_is_title(true)
-        .embed(move |e| element(app, &e));
+        .first_line_is_title(true);
     if note.content.document().is_as_text() {
         editor
     } else {
         editor.gaps(gaps)
     }
+}
+
+fn plain<'a>(app: &'a App, note: &'a OnePage) -> Editor<'a, Message> {
+    written(note)
+        .on_link(|l| Message::Page(PageMsg::Open(l.into())))
+        .embed(move |e| element(app, &e))
 }
 
 /// The open note.

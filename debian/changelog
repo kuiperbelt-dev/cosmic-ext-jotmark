@@ -1,3 +1,11 @@
+cosmic-ext-jotmark (0.1.3) unstable; urgency=medium
+
+  * + New is at the top of the list now.
+  * Quick Note looks like a note while you write in it: real check
+    boxes, headings and lists, and no Markdown signs.
+
+ -- Preston Brown <7024735+prestonbrown@users.noreply.github.com>  Mon, 28 Dec 2026 14:00:00 -0500
+
 cosmic-ext-jotmark (0.1.2) unstable; urgency=medium
 
   * Notes look finished while you write. The earlier editor is a setting.

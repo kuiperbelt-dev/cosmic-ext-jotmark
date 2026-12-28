@@ -3,7 +3,7 @@
 use chrono::{DateTime, Datelike, Local, Utc};
 use std::path::Path;
 
-use cosmic::iced::Length;
+use cosmic::iced::{Length, Padding};
 use cosmic::widget::{self, button, column, container, text};
 use cosmic::{Element, theme};
 use cosmic_ext_parts::sidebar;
@@ -101,8 +101,11 @@ fn report<'a>(
 fn archived_choice<'a>(on: bool, count: usize) -> Element<'a, Message> {
     let check = widget::checkbox(on).on_toggle(|on| msg(ImportMsg::Archived(on)));
     let name = fl!("import-with-archived", count = count);
-    sidebar::row(name, msg(ImportMsg::Archived(!on)))
-        .lead(check)
+    let row = sidebar::row(name, msg(ImportMsg::Archived(!on))).lead(check);
+    // The row's own room goes outside the lines around it, so the box stands in line with them.
+    let room = f32::from(theme::spacing().space_s);
+    container(row)
+        .padding(Padding::ZERO.left(-room).right(-room))
         .into()
 }
 
