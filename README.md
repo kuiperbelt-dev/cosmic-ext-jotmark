@@ -1,4 +1,4 @@
-<img src="https://kuiperbelt.dev/img/app-jotmark.svg" alt="" width="96" align="right">
+<img src="res/dev.kuiperbelt.Jotmark.svg" alt="" width="96" align="right">
 
 # Jotmark
 
