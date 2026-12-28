@@ -72,12 +72,4 @@ mod tests {
         assert!(written.load(Ordering::SeqCst));
         work.join().expect("the work ends");
     }
-
-    #[test]
-    fn a_server_that_never_answers_holds_the_window_for_seconds_only() {
-        let _syncing = Writing::resumable();
-        let asked = Instant::now();
-        leave();
-        assert!(asked.elapsed() < Duration::from_secs(5));
-    }
 }

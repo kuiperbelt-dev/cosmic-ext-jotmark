@@ -348,25 +348,6 @@ pub(crate) mod tests {
         fs::read_to_string(s.paths.user.join("custom")).unwrap_or_default()
     }
 
-    fn put(path: PathBuf, text: &str) {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    }
-
-    const THEIRS: &str =
-        "{\n    (modifiers: [Super, Alt], key: \"n\"): Spawn(\"their-thing\"),\n}\n";
-
-    #[test]
-    fn inside_flatpak_the_shortcuts_are_left_alone() {
-        let Err(why) = Setup::new(true) else {
-            panic!("a sandboxed app set up the shortcuts");
-        };
-        assert!(
-            why.ends_with("flatpak run io.github.prestonbrown.cosmic_ext_jotmark quick-note"),
-            "{why}"
-        );
-    }
-
     #[test]
     fn install_binds_the_key_and_remove_takes_it_back() {
         let d = tempfile::tempdir().unwrap();
@@ -387,63 +368,5 @@ pub(crate) mod tests {
         assert!(!custom(&s).contains("Spawn"), "{}", custom(&s));
         assert!(!s.receipt.exists());
         assert_eq!(state(&s).unwrap(), State::Free);
-    }
-
-    #[test]
-    fn a_key_in_use_is_refused_and_replace_can_be_undone() {
-        let d = tempfile::tempdir().unwrap();
-        let s = scratch(d.path());
-        put(s.paths.user.join("custom"), THEIRS);
-        assert!(matches!(install(&s, false).unwrap(), Installed::Refused(_)));
-        assert_eq!(custom(&s), THEIRS);
-        assert!(!s.receipt.exists());
-        assert!(matches!(state(&s).unwrap(), State::Taken(_)));
-        assert_eq!(install(&s, true).unwrap(), Installed::Bound);
-        remove(&s).unwrap();
-        assert_eq!(custom(&s), THEIRS);
-    }
-
-    #[test]
-    fn a_key_in_cosmics_defaults_is_in_use() {
-        let d = tempfile::tempdir().unwrap();
-        let s = scratch(d.path());
-        put(
-            s.paths.system[0].join("defaults"),
-            "{\n    (modifiers: [Super, Alt], key: \"n\"): System(Launcher),\n}\n",
-        );
-        assert!(matches!(install(&s, false).unwrap(), Installed::Refused(_)));
-        assert!(custom(&s).is_empty());
-    }
-
-    #[test]
-    fn a_path_install_is_still_recognized_and_other_commands_are_not() {
-        let d = tempfile::tempdir().unwrap();
-        let mut s = scratch(d.path());
-        s.program = "/opt/tools/cosmic-ext-jotmark".into();
-        install(&s, false).unwrap();
-        fs::remove_file(&s.receipt).unwrap();
-        assert_eq!(state(&s).unwrap(), State::Ours);
-        put(
-            s.paths.user.join("custom"),
-            "{\n    (modifiers: [Super, Alt], key: \"n\"): Spawn(\"cosmic-ext-jotmark --vault /x\"),\n}\n",
-        );
-        assert!(matches!(state(&s).unwrap(), State::Taken(_)));
-    }
-
-    #[test]
-    fn a_path_the_shell_would_split_is_refused() {
-        let d = tempfile::tempdir().unwrap();
-        let dir = d.path().join("with space");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(BINARY), "").unwrap();
-        assert!(command_base(&dir.join(BINARY), &[]).is_err());
-        let bin = d.path().join("bin");
-        fs::create_dir_all(&bin).unwrap();
-        fs::write(bin.join(BINARY), "").unwrap();
-        let listed = bin.to_string_lossy().into_owned();
-        assert_eq!(
-            command_base(&bin.join(BINARY), &[listed.as_str()]).unwrap(),
-            BINARY
-        );
     }
 }

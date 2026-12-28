@@ -2,7 +2,7 @@
 //! Show and Undo, and the conflict view's choices. The engine runs on a worker thread; the window
 //! keeps only what the last run or look reported.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -75,6 +75,8 @@ pub enum SyncMsg {
     MergeShow,
     MergeUndo,
     ConflictSelect(String),
+    /// Compare the two versions of the open note.
+    ConflictCompare(String),
     /// Use one side for a clash: its index, and whether the other device's lines win.
     ConflictPick(usize, bool),
     PickUndo(u64),
@@ -116,7 +118,7 @@ pub struct SyncUi {
     pub(super) running: Option<u64>,
     again: bool,
     gen_: u64,
-    pub pending: HashSet<String>,
+    pub pending: BTreeSet<String>,
     pub conflicts: Vec<Conflict>,
     pub merges: HashMap<String, MergeInfo>,
     /// The open note's merged changes are listed.
@@ -184,20 +186,14 @@ impl App {
         });
         self.refresh_list();
         // The drawer covers toasts, and this one holds the Undo.
-        self.core.set_show_context(false);
-        let toast = self
-            .toasts
-            .push(
-                Toast::new(crate::fl!("account-removed"))
-                    .action(crate::fl!("undo"), |toast| {
-                        Message::ToastUndo(
-                            toast,
-                            Box::new(Message::Sync(SyncMsg::AccountRemoveUndo)),
-                        )
-                    })
-                    .duration(REMOVE_AFTER),
-            )
-            .map(cosmic::Action::App);
+        self.x.drawer = None;
+        let toast = self.timed_toast(
+            Toast::new(crate::fl!("account-removed"))
+                .action(crate::fl!("undo"), |toast| {
+                    Message::ToastUndo(toast, Box::new(Message::Sync(SyncMsg::AccountRemoveUndo)))
+                })
+                .duration(REMOVE_AFTER),
+        );
         let timer = Task::future(async move {
             tokio::time::sleep(REMOVE_AFTER).await;
             cosmic::Action::App(Message::Sync(SyncMsg::AccountRemoveDue(seq)))
@@ -299,7 +295,7 @@ impl App {
             else {
                 return;
             };
-            if rt.block_on(secret::remove(crate::APP_ID, &id)).is_err() {
+            if rt.block_on(crate::carried::remove_password(&id)).is_err() {
                 log("the password could not be removed from the keyring");
             }
         });
@@ -323,7 +319,7 @@ impl App {
         self.s.status = Some(Status::Syncing);
         let id = acct.id();
         Task::future(async move {
-            let pw = match secret::load(crate::APP_ID, &id).await {
+            let pw = match crate::carried::load_password(&id).await {
                 Ok(p) => p,
                 Err(_) => {
                     log("the keyring could not be read");
@@ -491,10 +487,8 @@ impl App {
                 from == rel && !root.join(from).exists() && root.join(to).exists()
             })
         });
-        if let Some((_, to)) = moved {
-            if let Some(open) = self.open.as_mut() {
-                open.rel = to.clone();
-            }
+        if let Some((from, to)) = moved {
+            self.desk.moved(from, to);
             self.vault.rescan();
         }
         if from_run {
@@ -563,8 +557,9 @@ impl App {
             self.pane = Pane::List;
         }
         self.save_now();
+        self.name_left();
         self.drop_blank_untitled();
-        self.open = None;
+        self.desk.put(None);
         self.popup = None;
         self.query.clear();
         self.nav = Nav::Conflicts;
@@ -818,6 +813,11 @@ impl App {
                     e.undo_merge(&path).map(|_| ()).map_err(|e| e.to_string())
                 });
             }
+            SyncMsg::ConflictCompare(path) => {
+                let show = self.show_conflicts();
+                let select = self.on_sync_message(SyncMsg::ConflictSelect(path));
+                return Task::batch([show, select]);
+            }
             SyncMsg::ConflictSelect(path) => {
                 if let Some(c) = self.s.conflicts.iter().find(|c| c.path == path).cloned() {
                     let now = std::fs::read_to_string(self.vault.root().join(&c.path))
@@ -909,22 +909,17 @@ impl App {
                         }
                     }
                     Then::Unpicked(..) => {
-                        toast = self
-                            .toasts
-                            .push(Toast::new(fl!("conflict-undo-failed")))
-                            .map(cosmic::Action::App);
+                        toast = self.timed_toast(Toast::new(fl!("conflict-undo-failed")));
                     }
                     Then::Nothing => {}
                     Then::EditNote(rel) => {
                         self.nav = Nav::All;
                         self.refresh_list();
                         self.open_note(&rel);
-                        if let Some(o) = self.open.as_mut() {
-                            o.source = true;
+                        if let Some(o) = self.desk.get_mut() {
+                            o.text.show_for_writing();
                         }
-                        if self.narrow {
-                            self.pane = Pane::Editor;
-                        }
+                        self.show_editor();
                     }
                     Then::ShowConflict(rel) => {
                         let _ = self.show_conflicts();
@@ -944,7 +939,7 @@ impl App {
 
     /// The merge line for the open note: shown while the note still holds the merged text.
     pub fn open_merge(&self) -> Option<&MergeInfo> {
-        let o = self.open.as_ref()?;
+        let o = self.desk.get()?;
         self.s
             .merges
             .get(&o.rel)

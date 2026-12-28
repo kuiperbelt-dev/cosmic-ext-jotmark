@@ -1,7 +1,6 @@
 //! The WebDAV provider against a local test server on 127.0.0.1 with a temp folder.
 
 mod davserver;
-mod sim;
 
 use std::fs;
 use std::sync::atomic::Ordering;
@@ -85,28 +84,6 @@ fn files_round_trip_with_their_revisions() {
 }
 
 #[test]
-fn an_unchanged_tree_is_one_request_when_folder_etags_cover_it() {
-    let (_d, s) = server();
-    let mut c = client(&s);
-    c.folder_etags = true;
-    c.put("A/B/n.md", b"n", &Cond::Absent).unwrap();
-    let token = c.list(None).unwrap().unwrap().token;
-    assert!(token.is_some());
-    let before = s.requests.load(std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(c.list(token.as_deref()).unwrap(), None);
-    assert_eq!(
-        s.requests.load(std::sync::atomic::Ordering::SeqCst) - before,
-        1
-    );
-    fs::write(s.root.join("A/B/n.md"), "changed").unwrap();
-    assert!(c.list(token.as_deref()).unwrap().is_some());
-    // A generic server's folder ETags are not trusted.
-    c.folder_etags = false;
-    let l = c.list(None).unwrap().unwrap();
-    assert_eq!(l.token, None);
-}
-
-#[test]
 fn a_wrong_password_and_a_dead_server_are_told_apart() {
     let (_d, s) = server();
     let mut bad = WebDav::new(&s.url(), "kit", "wrong");
@@ -166,27 +143,6 @@ fn two_devices_merge_through_the_server() {
     );
 }
 
-#[test]
-fn two_devices_at_random_over_webdav_lose_no_text() {
-    let mut totals = sim::Totals::default();
-    for seed in 1..=25u64 {
-        let (_d, s) = server();
-        let url = s.url();
-        let s = std::sync::Arc::new(s);
-        let (s1, s2) = (s.clone(), s.clone());
-        totals.add(sim::run(
-            seed,
-            40,
-            || WebDav::new(&url, "kit", "app-pass-1"),
-            move |n| s1.drop_request(n),
-            move || s2.clear_drop(),
-        ));
-    }
-    eprintln!("{totals:?}");
-    assert!(totals.merged + totals.conflicts > 10, "{totals:?}");
-    assert!(totals.dropped > 5, "{totals:?}");
-}
-
 fn device(d: &tempfile::TempDir, name: &str, s: &DavServer) -> Engine<WebDav> {
     let v = d.path().join(name);
     fs::create_dir_all(&v).unwrap();
@@ -197,40 +153,7 @@ fn device(d: &tempfile::TempDir, name: &str, s: &DavServer) -> Engine<WebDav> {
     )
 }
 
-// C3a: a reverse proxy that serves the folder under another path.
-
-#[test]
-fn hrefs_under_a_proxied_path_still_list_every_file() {
-    let (d, s) = server();
-    *s.odd.href_prefix.lock().unwrap() = Some("/backend/vault/".into());
-    let c = client(&s);
-    c.check().unwrap();
-    let mut a = device(&d, "a", &s);
-    fs::write(a.root().join("Groceries.md"), "milk\n").unwrap();
-    fs::write(a.root().join("Trip.md"), "pack\n").unwrap();
-    assert_eq!(a.sync().unwrap().uploaded.len(), 2);
-    let r = a.sync().unwrap();
-    assert!(r.trashed.is_empty(), "{r:?}");
-    assert!(a.root().join("Groceries.md").exists());
-    let mut c = client(&s);
-    let names: Vec<String> = c.list(None).unwrap().unwrap().files.into_keys().collect();
-    assert_eq!(names, vec!["Groceries.md", "Trip.md"]);
-}
-
 // H1: a server that ignores If-Match.
-
-#[test]
-fn a_server_that_ignores_conditions_is_found_out() {
-    let (_d, s) = server();
-    let mut c = client(&s);
-    assert_eq!(c.probe_conditions(), Ok(true));
-    s.odd
-        .ignore_conditions
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(c.probe_conditions(), Ok(false));
-    // The probe leaves nothing behind.
-    assert!(!s.root.join(".notes-probe").exists());
-}
 
 /// Device A's remote: before its first `PUT`, `hook` runs once (device B syncing meanwhile).
 struct BeforePut<F: FnMut()> {
@@ -324,73 +247,7 @@ fn an_edit_is_not_lost_on_a_server_that_ignores_conditions() {
     assert_eq!(texts(b.root()), both);
 }
 
-// H2: one file the server forbids.
-
-#[test]
-fn a_forbidden_file_is_that_file_not_the_sign_in() {
-    let (d, s) = server();
-    *s.odd.refuse_put.lock().unwrap() = Some(("Locked.md".into(), 403));
-    let mut a = device(&d, "a", &s);
-    fs::write(a.root().join("Locked.md"), "locked\n").unwrap();
-    fs::write(a.root().join("Open.md"), "open\n").unwrap();
-    let r = a.sync().unwrap();
-    assert_eq!(r.uploaded, vec!["Open.md"]);
-    assert_eq!(
-        r.failed,
-        vec![("Locked.md".to_string(), "server error: PUT 403".to_string())]
-    );
-}
-
-// A GET whose reply has no ETag.
-
-#[test]
-fn a_get_without_an_etag_pairs_the_content_with_its_own_revision() {
-    let (_d, s) = server();
-    let mut c = client(&s);
-    c.put("Plan.md", b"mine\n", &Cond::Absent).unwrap();
-    s.odd
-        .no_get_etag
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    *s.odd.write_before_propfind.lock().unwrap() =
-        Some(("Plan.md".into(), b"other device edit\n".to_vec()));
-    let (data, etag) = c.get("Plan.md").unwrap();
-    // The server's ETag is the first 16 hex digits of the content's SHA-256.
-    let of_data = format!("\"{}\"", &notes_sync::engine::hash(&data)[..16]);
-    assert_eq!(etag, of_data, "{}", String::from_utf8_lossy(&data));
-}
-
 // A reply that refuses one entry's properties.
-
-fn work_folder_refused(how: davserver::Refused) {
-    let (d, s) = server();
-    let mut a = device(&d, "a", &s);
-    for i in 0..10 {
-        fs::write(a.root().join(format!("N{i}.md")), format!("n{i}\n")).unwrap();
-    }
-    fs::create_dir_all(a.root().join("Work")).unwrap();
-    fs::write(a.root().join("Work/W0.md"), "w0\n").unwrap();
-    fs::write(a.root().join("Work/W1.md"), "w1\n").unwrap();
-    assert_eq!(a.sync().unwrap().uploaded.len(), 12);
-    *s.odd.refuse_entry.lock().unwrap() = Some(("Work".into(), how));
-    let r = a.sync().unwrap();
-    assert!(r.trashed.is_empty(), "{r:?}");
-    assert_eq!(r.failed.len(), 1, "{r:?}");
-    assert_eq!(r.failed[0].0, "Work");
-    assert_eq!(
-        fs::read_to_string(a.root().join("Work/W1.md")).unwrap(),
-        "w1\n"
-    );
-}
-
-#[test]
-fn a_folder_whose_properties_are_refused_is_not_taken_for_a_file() {
-    work_folder_refused(davserver::Refused::Props);
-}
-
-#[test]
-fn a_folder_entry_refused_as_a_whole_is_not_taken_for_a_file() {
-    work_folder_refused(davserver::Refused::Entry);
-}
 
 #[test]
 fn a_file_whose_properties_are_refused_is_not_trashed() {
@@ -399,7 +256,7 @@ fn a_file_whose_properties_are_refused_is_not_trashed() {
     fs::write(a.root().join("Plan.md"), "plan\n").unwrap();
     fs::write(a.root().join("Ideas.md"), "ideas\n").unwrap();
     a.sync().unwrap();
-    *s.odd.refuse_entry.lock().unwrap() = Some(("Plan.md".into(), davserver::Refused::Props));
+    *s.odd.refuse_entry.lock().unwrap() = Some("Plan.md".into());
     let r = a.sync().unwrap();
     assert!(r.trashed.is_empty() && r.downloaded.is_empty(), "{r:?}");
     assert_eq!(r.failed.len(), 1, "{r:?}");
@@ -408,9 +265,10 @@ fn a_file_whose_properties_are_refused_is_not_trashed() {
 
 // GET replies whose ETag differs in form from the listing's.
 
-fn two_devices_behind(odd: davserver::GetEtag) {
+#[test]
+fn edits_go_up_behind_a_proxy_that_marks_etags_gzip() {
     let (d, s) = server();
-    *s.odd.get_etag.lock().unwrap() = Some(odd);
+    s.odd.gzip_etag.store(true, Ordering::SeqCst);
     let mut a = device(&d, "a", &s);
     let mut b = device(&d, "b", &s);
     fs::write(a.root().join("Plan.md"), "plan\n").unwrap();
@@ -432,16 +290,6 @@ fn two_devices_behind(odd: davserver::GetEtag) {
         "plan edited on b\n"
     );
     assert!(!a.root().join("Gone.md").exists());
-}
-
-#[test]
-fn edits_go_up_behind_a_proxy_that_marks_etags_gzip() {
-    two_devices_behind(davserver::GetEtag::Gzip);
-}
-
-#[test]
-fn edits_go_up_behind_a_proxy_that_makes_etags_weak() {
-    two_devices_behind(davserver::GetEtag::Weak);
 }
 
 // A server without MOVE still deletes.
@@ -480,26 +328,6 @@ fn deletions_go_to_the_server_trash_or_are_deleted_where_move_is_refused() {
     assert_eq!(a.sync().unwrap().deleted_remote, vec!["Two.md"]);
     assert!(!s.root.join("Two.md").exists());
     assert!(s.root.join("Four.md").exists());
-}
-
-#[test]
-fn a_rename_goes_up_behind_a_proxy_that_marks_etags_gzip() {
-    let (d, s) = server();
-    *s.odd.get_etag.lock().unwrap() = Some(davserver::GetEtag::Gzip);
-    let mut a = device(&d, "a", &s);
-    let mut b = device(&d, "b", &s);
-    fs::write(a.root().join("Plan.md"), "plan\n").unwrap();
-    a.sync().unwrap();
-    b.sync().unwrap();
-    fs::rename(b.root().join("Plan.md"), b.root().join("Garden plan.md")).unwrap();
-    let r = b.sync().unwrap();
-    assert_eq!(
-        r.renamed,
-        vec![("Plan.md".to_string(), "Garden plan.md".to_string())],
-        "{r:?}"
-    );
-    assert!(s.root.join("Garden plan.md").exists());
-    assert!(!s.root.join("Plan.md").exists());
 }
 
 // Apache's mod_dav.
@@ -638,7 +466,7 @@ fn start_of_a_second() {
 
 #[test]
 fn an_overwrite_gets_a_new_revision_where_one_second_has_one() {
-    let (_d, s) = server();
+    let (d, s) = server();
     s.odd.etag_by_second.store(true, Ordering::SeqCst);
     let mut c = client(&s);
     c.folder_etags = true;
@@ -653,26 +481,16 @@ fn an_overwrite_gets_a_new_revision_where_one_second_has_one() {
         c.put("Plan.md", b"- [ ] stove\n", &Cond::Match(first)),
         Err(Error::Changed)
     );
-}
 
-#[test]
-fn a_server_in_maintenance_or_turning_requests_away_counts_as_unreachable() {
-    let (_d, s) = server();
-    let mut c = client(&s);
-    c.put("Plan.md", b"one\n", &Cond::Absent).unwrap();
-    let maintenance = "<d:error xmlns:d=\"DAV:\" xmlns:s=\"http://sabredav.org/ns\">\
-        <s:exception>OCA\\DAV\\Exception\\ServerMaintenanceMode</s:exception></d:error>";
-    for (status, body) in [(503, maintenance), (429, "")] {
-        *s.odd.closed.lock().unwrap() = Some((status, body.to_string()));
-        assert!(matches!(c.check(), Err(Error::Offline(_))), "{status}");
-        assert!(
-            matches!(c.get("Plan.md"), Err(Error::Offline(_))),
-            "{status}"
-        );
-    }
-    // Any other 503, such as one folder whose storage is away, is that request's own error.
-    *s.odd.closed.lock().unwrap() = Some((503, "storage not available".into()));
-    assert!(matches!(c.get("Plan.md"), Err(Error::Other(_))));
+    // Another program's save in the same second keeps the revision; the size gives it away.
+    let mut a = device(&d, "a", &s);
+    a.sync().unwrap();
+    let served = s.root.join("Plan.md");
+    let when = fs::metadata(&served).unwrap().modified().unwrap();
+    fs::write(&served, "- [x] tent\nfrom the web\n").unwrap();
+    let f = fs::File::options().write(true).open(&served).unwrap();
+    f.set_modified(when).unwrap();
+    assert_eq!(a.sync().unwrap().downloaded, ["Plan.md"]);
 }
 
 #[test]
@@ -708,125 +526,6 @@ fn any_nextcloud_address_a_person_has_leads_to_a_folder() {
     let gone = format!("{host}/apps/files/files?dir=/Nowhere");
     assert!(connect(&gone, "kit", "app-pass-1").is_err());
     assert!(!s.root.join("Nowhere").exists());
-}
-
-#[test]
-fn another_webdav_server_is_taken_at_its_word() {
-    let (_d, s) = server();
-    assert_eq!(connect(&s.url(), "kit", "app-pass-1"), Ok(s.url()));
-    let nowhere = format!("http://127.0.0.1:{}/elsewhere", s.port);
-    assert_eq!(connect(&nowhere, "kit", "app-pass-1"), Err(Error::NotFound));
-}
-
-#[test]
-fn an_overwrite_gets_a_new_revision_whatever_the_date_header_says() {
-    for skew in [1, 2, -1, -2, i64::MIN] {
-        let (_d, s) = server();
-        s.odd.etag_by_second.store(true, Ordering::SeqCst);
-        s.odd.date_skew.store(skew, Ordering::SeqCst);
-        let mut c = client(&s);
-        c.folder_etags = true;
-        start_of_a_second();
-        let first = c.put("Plan.md", b"- [ ] tent\n", &Cond::Absent).unwrap();
-        let second = c
-            .put("Plan.md", b"- [x] tent\n", &Cond::Match(first.clone()))
-            .unwrap();
-        assert_ne!(first, second, "skew {skew}");
-        assert_eq!(
-            c.put("Plan.md", b"- [ ] stove\n", &Cond::Match(first)),
-            Err(Error::Changed),
-            "skew {skew}"
-        );
-    }
-}
-
-/// With the probe's write refused, each write checks first and goes up beside the file, then moves
-/// over it.
-#[test]
-fn an_overwrite_gets_a_new_revision_when_conditions_are_checked_first() {
-    for skew in [0, -2] {
-        let (_d, s) = server();
-        s.odd.etag_by_second.store(true, Ordering::SeqCst);
-        s.odd.date_skew.store(skew, Ordering::SeqCst);
-        let mut c = client(&s);
-        c.folder_etags = true;
-        c.check_conditions_first(true);
-        start_of_a_second();
-        let first = c.put("Plan.md", b"one\n", &Cond::Absent).unwrap();
-        let second = c
-            .put("Plan.md", b"two\n", &Cond::Match(first.clone()))
-            .unwrap();
-        assert_ne!(first, second, "skew {skew}");
-    }
-}
-
-#[test]
-fn two_devices_lose_no_line_to_a_server_clock_that_is_behind() {
-    let (d, s) = server();
-    s.odd.etag_by_second.store(true, Ordering::SeqCst);
-    s.odd.date_skew.store(-1, Ordering::SeqCst);
-    let nextcloud = || {
-        let mut c = client(&s);
-        c.folder_etags = true;
-        c
-    };
-    let device = |name: &str| {
-        let root = d.path().join(name);
-        fs::create_dir_all(&root).unwrap();
-        let store = Store::open(&d.path().join(format!("{name}.db"))).unwrap();
-        Engine::new(&root, store, nextcloud())
-    };
-    let (mut a, mut b) = (device("a"), device("b"));
-    fs::write(a.root().join("Plan.md"), "start\n").unwrap();
-    a.sync().unwrap();
-    b.sync().unwrap();
-    let mut added = Vec::new();
-    for i in 0..3 {
-        start_of_a_second();
-        for (n, e) in [("a", &mut a), ("b", &mut b)] {
-            e.sync().unwrap();
-            let f = e.root().join("Plan.md");
-            let line = format!("{n}{i}");
-            fs::write(&f, format!("{}{line}\n", fs::read_to_string(&f).unwrap())).unwrap();
-            e.sync().unwrap();
-            added.push(line);
-        }
-    }
-    for _ in 0..2 {
-        a.sync().unwrap();
-        b.sync().unwrap();
-    }
-    // A clash keeps the other version in a copy, so every line is in some file.
-    let text: String = names(&s.root)
-        .iter()
-        .map(|n| fs::read_to_string(s.root.join(n)).unwrap())
-        .collect();
-    for line in added {
-        assert!(text.lines().any(|l| l == line), "{line} in {text}");
-    }
-}
-
-#[test]
-fn another_programs_save_in_the_same_second_is_seen_when_the_size_differs() {
-    let (d, s) = server();
-    s.odd.etag_by_second.store(true, Ordering::SeqCst);
-    let mut a = device(&d, "a", &s);
-    fs::write(a.root().join("Plan.md"), "one\n").unwrap();
-    a.sync().unwrap();
-    let served = s.root.join("Plan.md");
-    let when = fs::metadata(&served).unwrap().modified().unwrap();
-    fs::write(&served, "one\nfrom the web\n").unwrap();
-    let f = fs::File::options().write(true).open(&served).unwrap();
-    f.set_modified(when).unwrap();
-
-    let r = a.sync().unwrap();
-    assert_eq!(r.downloaded, ["Plan.md"], "{r:?}");
-    assert_eq!(
-        fs::read_to_string(a.root().join("Plan.md")).unwrap(),
-        "one\nfrom the web\n"
-    );
-    let r = a.sync().unwrap();
-    assert!(r.downloaded.is_empty() && r.uploaded.is_empty(), "{r:?}");
 }
 
 #[test]

@@ -56,8 +56,10 @@ impl Viewport {
         self.physical_size.height
     }
 
-    /// Returns the logical size of the [`Viewport`].
+    /// Returns the logical size of the [`Viewport`], and has damage grouped for its scale from now on: see
+    /// [`damage::group`](crate::damage::group).
     pub fn logical_size(&self) -> Size<f32> {
+        crate::damage::set_scale(self.scale_factor);
         self.logical_size
     }
 

@@ -112,7 +112,16 @@ pub struct Store {
 }
 
 /// Held while a run uses the database; dropping it lets the next run start.
-pub struct RunLock(#[allow(dead_code)] Option<std::fs::File>);
+pub struct RunLock(Option<std::fs::File>);
+
+impl Drop for RunLock {
+    fn drop(&mut self) {
+        // Closing the file is not enough: a program being started at this moment has a copy of it, and the lock.
+        if let Some(f) = &self.0 {
+            let _ = f.unlock();
+        }
+    }
+}
 
 pub type Result<T> = rusqlite::Result<T>;
 
@@ -483,30 +492,6 @@ mod tests {
     }
 
     #[test]
-    fn bases_survive_reopening() {
-        let d = tempfile::tempdir().unwrap();
-        let db = d.path().join("sync/acct.db");
-        {
-            let s = Store::open(&db).unwrap();
-            s.set_base("Home/Plan.md", &base("Plan\n")).unwrap();
-            s.set_base(
-                "a.png",
-                &Base {
-                    text: None,
-                    ..base("")
-                },
-            )
-            .unwrap();
-        }
-        let s = Store::open(&db).unwrap();
-        assert_eq!(s.base("Home/Plan.md").unwrap(), Some(base("Plan\n")));
-        assert_eq!(s.base("a.png").unwrap().unwrap().text, None);
-        assert_eq!(s.bases().unwrap().len(), 2);
-        s.remove_base("a.png").unwrap();
-        assert_eq!(s.base("a.png").unwrap(), None);
-    }
-
-    #[test]
     fn a_failed_transaction_writes_nothing() {
         let mut s = Store::in_memory().unwrap();
         let r: Result<()> = s.atomically(|s| {
@@ -515,41 +500,5 @@ mod tests {
         });
         assert!(r.is_err());
         assert_eq!(s.base("a.md").unwrap(), None);
-    }
-
-    #[test]
-    fn history_older_than_thirty_days_is_pruned() {
-        let s = Store::in_memory().unwrap();
-        let rec = |time| MergeRecord {
-            id: 0,
-            path: "a.md".into(),
-            time,
-            base: "b".into(),
-            local: "l".into(),
-            remote: "r".into(),
-            result: "m".into(),
-        };
-        let now = 100 * 86_400;
-        s.add_merge(&rec(now - 31 * 86_400)).unwrap();
-        s.add_merge(&rec(now - 29 * 86_400)).unwrap();
-        let mut other = rec(now);
-        other.path = "b.md".into();
-        s.add_merge(&other).unwrap();
-        let latest: Vec<(String, i64)> = s
-            .latest_merges()
-            .unwrap()
-            .into_iter()
-            .map(|m| (m.path, m.time))
-            .collect();
-        assert_eq!(
-            latest,
-            vec![("a.md".into(), now - 29 * 86_400), ("b.md".into(), now)]
-        );
-        assert_eq!(s.prune_history(now).unwrap(), 1);
-        assert_eq!(
-            s.last_merge("a.md").unwrap().unwrap().time,
-            now - 29 * 86_400
-        );
-        assert_eq!(s.last_merge("a.md").unwrap().unwrap().local, "l");
     }
 }

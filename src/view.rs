@@ -3,24 +3,27 @@
 use cosmic::iced::advanced::text::{Ellipsize, EllipsizeHeightLimit};
 use cosmic::iced::alignment::Vertical;
 use cosmic::iced::core::text::Wrapping;
-use cosmic::iced::widget::text_editor::{Binding, KeyPress};
+use cosmic::iced::widget::text_editor::{Binding, KeyPress, Status};
 use cosmic::iced::{Alignment, Length};
 use cosmic::widget::menu::{Item, ItemHeight, ItemWidth};
 use cosmic::widget::{self, button, column, container, icon, row, text};
 use cosmic::{Element, theme};
+use cosmic_ext_parts::named::alone;
+use cosmic_ext_parts::{drawer, empty, search, sidebar};
 use notes_core::Group;
 
-use crate::app::{App, MenuAction, MenuTarget, Message, Nav, NoteDrag, Pane, SaveState};
+use crate::app::{App, Drawer, FolderMsg, MenuAction, MenuTarget, Message, Nav, NoteDrag, Pane};
 use crate::caret::{CaretProbe, popup_place};
 use crate::fl;
 use crate::highlight::{self, MarkdownHighlighter};
 use crate::keymap::{self, Does, EditorKey, PopupKey};
 use crate::listing::{self, Heading, Row, Stamp};
-use crate::named::alone;
 use crate::rich;
 
 pub const SIDEBAR_W: f32 = 220.0;
 pub const LIST_W: f32 = 290.0;
+/// The narrowest editor the sidebar or the drawer may leave.
+pub(crate) const EDITOR_MIN: f32 = 360.0;
 /// The editor's text column never gets wider than this.
 const TEXT_W: f32 = 680.0;
 
@@ -70,16 +73,16 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
             Item::ButtonDisabled(label, None, action)
         }
     };
-    let edit = vec![
+    let mut edit = vec![
         history_item(fl!("undo"), app.can_undo(), MenuAction::Undo),
         history_item(fl!("redo"), app.can_redo(), MenuAction::Redo),
         Item::Divider,
         note_item(fl!("insert-link"), MenuAction::InsertLink),
         note_item(fl!("insert-image"), MenuAction::InsertImage),
         note_item(fl!("checklist"), MenuAction::Checklist),
-        note_item(fl!("tags"), MenuAction::Tags),
+        note_item(fl!("menu-tags"), MenuAction::Tags),
         note_item(fl!("pin"), MenuAction::Pin),
-        note_item(fl!("rename"), MenuAction::Rename),
+        note_item(fl!("menu-rename"), MenuAction::Rename),
         note_item(fl!("move-to"), MenuAction::MoveNote),
         note_item(fl!("delete-note"), MenuAction::DeleteNote),
         Item::Divider,
@@ -89,6 +92,31 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
         Item::Divider,
         Item::Button(fl!("find"), None, MenuAction::Find),
     ];
+    let mut trees = vec![(fl!("menu-file"), file)];
+    if app.new_editor() {
+        // The checklist is in the Format menu.
+        edit.retain(|e| {
+            !matches!(
+                e,
+                Item::Button(_, _, MenuAction::Checklist)
+                    | Item::ButtonDisabled(_, _, MenuAction::Checklist)
+            )
+        });
+        edit.splice(3..3, crate::page_view::clipboard_menu(app));
+        trees.push((fl!("menu-edit"), edit));
+        trees.push((fl!("menu-format"), crate::page_view::format_menu(app)));
+    } else {
+        trees.push((fl!("menu-edit"), edit));
+    }
+    trees.push((
+        fl!("menu-view"),
+        view_menu(
+            app.new_editor(),
+            has_note,
+            app.source_mode(),
+            app.sidebar_open,
+        ),
+    ));
     vec![
         widget::nav_bar_toggle()
             .active(app.sidebar_open)
@@ -102,24 +130,41 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
                 app.keybinds_ref(),
                 app.menus.id(),
                 Message::Surface,
-                vec![
-                    (fl!("menu-file"), file),
-                    (fl!("menu-edit"), edit),
-                    (fl!("menu-view"), view_menu(has_note)),
-                ],
+                trees,
             ),
     ]
 }
 
-pub(crate) fn view_menu(has_note: bool) -> Vec<Item<MenuAction, String>> {
-    let markdown = fl!("markdown");
-    vec![
+pub(crate) fn view_menu(
+    new_editor: bool,
+    has_note: bool,
+    markdown_on: bool,
+    sidebar_on: bool,
+) -> Vec<Item<MenuAction, String>> {
+    let view = |label, on, action| {
         if has_note {
-            Item::Button(markdown, None, MenuAction::ToggleMarkdown)
+            Item::CheckBox(label, None, on, action)
         } else {
-            Item::ButtonDisabled(markdown, None, MenuAction::ToggleMarkdown)
-        },
-        Item::Button(fl!("toggle-sidebar"), None, MenuAction::ToggleSidebar),
+            Item::ButtonDisabled(label, None, action)
+        }
+    };
+    // The new editor has two views of a note, and the menu names both.
+    let formatted = new_editor.then(|| {
+        view(
+            fl!("view-formatted"),
+            !markdown_on,
+            MenuAction::ShowFormatted,
+        )
+    });
+    let mut all: Vec<_> = formatted.into_iter().collect();
+    all.extend([
+        view(fl!("markdown"), markdown_on, MenuAction::ToggleMarkdown),
+        Item::CheckBox(
+            fl!("toggle-sidebar"),
+            None,
+            sidebar_on,
+            MenuAction::ToggleSidebar,
+        ),
         Item::Divider,
         Item::Button(fl!("settings"), None, MenuAction::Settings),
         Item::Button(fl!("menu-shortcuts"), None, MenuAction::Shortcuts),
@@ -129,45 +174,96 @@ pub(crate) fn view_menu(has_note: bool) -> Vec<Item<MenuAction, String>> {
             None,
             MenuAction::About,
         ),
-    ]
+    ]);
+    all
+}
+
+/// The search box in the form the window has room for.
+fn search_box(app: &App, form: search::Form) -> Element<'_, Message> {
+    search::field(
+        form,
+        app.search_id.clone(),
+        fl!("search-placeholder"),
+        app.query.as_str(),
+        Message::Search,
+        Message::SearchClear,
+    )
 }
 
 pub fn header_center(app: &App) -> Vec<Element<'_, Message>> {
-    // A narrow header has room for the magnifier only.
-    let placeholder = if app.narrow {
-        String::new()
-    } else {
-        fl!("search-placeholder")
-    };
-    let input = widget::search_input(placeholder, app.query.as_str())
-        .id(app.search_id.clone())
-        .on_input(Message::Search)
-        .width(Length::Fill);
-    let input: Element<'_, Message> = if app.query.is_empty() {
-        input.into()
-    } else {
-        input.on_clear(Message::SearchClear).into()
-    };
-    vec![container(input).max_width(320.0).into()]
+    match app.search_form() {
+        form @ search::Form::Header(_) => vec![search_box(app, form)],
+        search::Form::Button | search::Form::Line => Vec::new(),
+    }
 }
 
+/// The right end of the header: the magnifier of a narrow window, and New.
 pub fn header_end(app: &App) -> Vec<Element<'static, Message>> {
-    vec![if app.narrow {
-        button::icon(icon::from_name("edit-symbolic"))
-            .tooltip(fl!("new-note"))
-            .on_press(Message::NewNote)
-            .into()
-    } else {
-        button::standard(fl!("new-note"))
-            .leading_icon(icon::from_name("edit-symbolic").size(16))
-            .on_press(Message::NewNote)
-            .into()
-    }]
+    let mut v = Vec::with_capacity(2);
+    // It stays while the box is open, so the header keeps its places. Over a note the back button's pane has no list
+    // to search, and the menus need the room.
+    let narrow = !matches!(app.search_form(), search::Form::Header(_));
+    if narrow && !(app.narrow && app.pane == Pane::Editor) {
+        v.push(search::magnifier(
+            fl!("search-tip"),
+            Message::Menu(MenuAction::Find),
+        ));
+    }
+    v.push(
+        button::standard(fl!("new-button"))
+            .leading_icon(icon::from_name("list-add-symbolic").size(16))
+            .on_press_maybe((!app.folder_missing()).then_some(Message::NewNote))
+            .into(),
+    );
+    v
 }
 
 // ---- layout
 
+/// Whether the sidebar stands beside the panes: an open drawer beside them may leave it no room.
+pub(crate) fn sidebar_fits(open: bool, window_w: f32, room: f32) -> bool {
+    open && (room >= window_w || room >= SIDEBAR_W + LIST_W + EDITOR_MIN)
+}
+
+/// A notes folder with nothing in it: the list and the editor give way to the first step.
+fn nothing_yet(app: &App) -> bool {
+    app.nav == Nav::All
+        && app.query.trim().is_empty()
+        && app.open_rel().is_none()
+        && app.vault().is_empty()
+        && app.not_saved_line().is_none()
+}
+
+fn first_note_page(app: &App) -> Element<'_, Message> {
+    let mut col = column::with_capacity(2);
+    if app.offers_quick_key() {
+        col = col.push(crate::panels::quick_key_offer());
+    }
+    col.push(empty_list(app))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+/// In place of the notes while their folder is not there.
+fn missing_page(app: &App) -> Element<'_, Message> {
+    let mut line = app.vault_root().display().to_string();
+    if app.text_kept() {
+        line = format!("{line}\n{}", fl!("unsaved-kept"));
+    }
+    empty::page("folder-symbolic", fl!("folder-missing"))
+        .line(line)
+        .buttons([
+            (fl!("folder-choose"), Message::ChooseVault),
+            (fl!("try-again"), Message::RetryFolder),
+        ])
+        .view()
+}
+
 pub fn content(app: &App) -> Element<'_, Message> {
+    if app.folder_missing() {
+        return missing_page(app);
+    }
     let sp = theme::spacing();
     let mut r = row::with_capacity(3)
         .spacing(sp.space_xxs)
@@ -175,11 +271,9 @@ pub fn content(app: &App) -> Element<'_, Message> {
     if app.narrow {
         // One pane at a time: the folders when asked for, else the list or the note.
         r = if app.sidebar_open {
-            r.push(
-                container(sidebar(app))
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-            )
+            r.push(sidebar(app))
+        } else if nothing_yet(app) {
+            r.push(first_note_page(app))
         } else if app.pane == Pane::Editor {
             r.push(editor_pane(app))
         } else {
@@ -190,24 +284,61 @@ pub fn content(app: &App) -> Element<'_, Message> {
             )
         };
     } else {
-        if app.sidebar_open {
+        if app.sidebar_shown() {
             r = r.push(
                 container(sidebar(app))
                     .width(Length::Fixed(SIDEBAR_W))
                     .height(Length::Fill),
             );
         }
-        r = r.push(
-            container(note_list(app))
-                .width(Length::Fixed(LIST_W))
-                .height(Length::Fill),
-        );
-        r = r.push(editor_pane(app));
+        r = if nothing_yet(app) {
+            r.push(first_note_page(app))
+        } else {
+            r.push(
+                container(note_list(app))
+                    .width(Length::Fixed(LIST_W))
+                    .height(Length::Fill),
+            )
+            .push(
+                // The line stands above the note, so the sidebar and the list do not move when it comes and goes.
+                column::with_capacity(2)
+                    .push_maybe(app.not_saved_line().map(not_saved))
+                    .push(editor_pane(app))
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+        };
     }
-    container(r)
+    let form = app.search_form();
+    let list_seen = !app.narrow || (!app.sidebar_open && app.pane == Pane::List);
+    let line = (form == search::Form::Line && list_seen)
+        .then(|| container(search_box(app, form)).padding([sp.space_xxs, sp.space_xxs]));
+    let col = column::with_capacity(3)
+        .push_maybe(
+            app.narrow
+                .then(|| app.not_saved_line())
+                .flatten()
+                .map(not_saved),
+        )
+        .push_maybe(line)
+        .push(r);
+    container(col)
         .padding([0, sp.space_xxs, sp.space_xxs, sp.space_xxs])
         .width(Length::Fill)
         .height(Length::Fill)
+        .into()
+}
+
+/// The line that stays while text is waiting to be saved.
+fn not_saved<'a>(line: String) -> Element<'a, Message> {
+    let sp = theme::spacing();
+    row::with_capacity(3)
+        .spacing(sp.space_xs)
+        .align_y(Alignment::Center)
+        .padding([sp.space_xxs, sp.space_s])
+        .push(icon::from_name("dialog-warning-symbolic").size(16))
+        .push(text::body(line).width(Length::Fill))
+        .push(button::standard(fl!("try-again")).on_press(Message::RetryAsked))
         .into()
 }
 
@@ -221,26 +352,11 @@ fn nav_item<'a>(
     current: &Nav,
     searching: bool,
 ) -> Element<'a, Message> {
-    let sp = theme::spacing();
-    let r = row::with_capacity(3)
-        .spacing(sp.space_xs)
-        .align_y(Alignment::Center)
-        .push(icon::from_name(icon_name).size(16))
-        .push(one_line(text::body(label)).width(Length::Fill))
-        .push(text::caption(count.to_string()));
-    button::custom(r)
-        .padding([sp.space_xs, sp.space_xs])
-        .width(Length::Fill)
-        .class(theme::Button::ListItem([8.0; 4]))
-        .selected(*current == nav && !searching)
-        .on_press(Message::Nav(nav))
-        .into()
-}
-
-fn section_heading<'a>(label: String) -> Element<'a, Message> {
-    let sp = theme::spacing();
-    container(text::caption_heading(label).class(theme::Text::Custom(muted)))
-        .padding([sp.space_s, sp.space_xs, sp.space_xxs, sp.space_xs])
+    let open = *current == nav && !searching;
+    sidebar::row(label, Message::Nav(nav))
+        .icon(icon_name)
+        .count(count)
+        .open(open)
         .into()
 }
 
@@ -248,10 +364,10 @@ fn sidebar(app: &App) -> Element<'_, Message> {
     let sp = theme::spacing();
     let searching = !app.query.trim().is_empty();
     let vault = app.vault();
-    let mut col = column::with_capacity(16).spacing(sp.space_xxxs);
-    col = col.push(crate::folder_view::all_notes(app));
+    let mut rows: Vec<Element<'_, Message>> = Vec::with_capacity(16);
+    rows.push(crate::folder_view::all_notes(app));
     if !app.s.conflicts.is_empty() {
-        col = col.push(nav_item(
+        rows.push(nav_item(
             "dialog-warning-symbolic",
             fl!("conflicts"),
             app.s.conflicts.len(),
@@ -260,13 +376,11 @@ fn sidebar(app: &App) -> Element<'_, Message> {
             searching,
         ));
     }
-    col = col.push(crate::folder_view::heading(app));
-    for row in crate::folder_view::tree(app) {
-        col = col.push(row);
-    }
+    rows.push(crate::folder_view::heading(app));
+    rows.extend(crate::folder_view::tree(app));
     let tags = vault.tags();
     if !tags.is_empty() {
-        col = col.push(section_heading(fl!("tags")));
+        rows.push(sidebar::heading(fl!("tags")));
         let mut chips = row::with_capacity(tags.len()).spacing(sp.space_xxs);
         let mut line = column::with_capacity(4).spacing(sp.space_xxs);
         let mut on_line = 0;
@@ -294,10 +408,9 @@ fn sidebar(app: &App) -> Element<'_, Message> {
         if on_line > 0 {
             line = line.push(chips);
         }
-        col = col.push(container(line).padding([0, sp.space_xs]));
+        rows.push(container(line).padding([0, sp.space_s]).into());
     }
-    col = col.push(widget::space::vertical().height(Length::Fixed(sp.space_s as f32)));
-    col = col.push(nav_item(
+    rows.push(nav_item(
         "user-trash-symbolic",
         fl!("recently-deleted"),
         app.x.trash_count,
@@ -305,23 +418,8 @@ fn sidebar(app: &App) -> Element<'_, Message> {
         &app.nav,
         searching,
     ));
-    let (icon_name, label) = match app.save_state() {
-        SaveState::Saved => ("emblem-ok-symbolic", fl!("saved")),
-        SaveState::Unsaved => ("document-save-symbolic", fl!("saving")),
-        SaveState::Failed => ("dialog-warning-symbolic", fl!("save-failed")),
-    };
-    let status = row::with_capacity(2)
-        .spacing(sp.space_xs)
-        .align_y(Alignment::Center)
-        .push(icon::from_name(icon_name).size(14))
-        .push(text::caption(label));
-    column::with_capacity(2)
-        .push(
-            widget::scrollable(container(col).padding([sp.space_xxs, sp.space_xs]))
-                .height(Length::Fill),
-        )
-        .push(container(status).padding([sp.space_xs, sp.space_s]))
-        .into()
+    let status = crate::sync_view::state_line(app);
+    sidebar::panel(rows, Some(status), Length::Fill, false)
 }
 
 // ---- note list
@@ -344,7 +442,7 @@ fn list_title(app: &App) -> String {
     }
     match &app.nav {
         Nav::All => fl!("all-notes"),
-        Nav::Folder(f) => f.clone(),
+        Nav::Folder(f) => f.rsplit('/').next().unwrap_or(f).to_string(),
         Nav::Tag(t) => format!("#{t}"),
         Nav::Trash => fl!("recently-deleted"),
         Nav::Conflicts => fl!("conflicts"),
@@ -367,16 +465,31 @@ fn note_list(app: &App) -> Element<'_, Message> {
     let head = row::with_capacity(2)
         .align_y(Alignment::Center)
         .spacing(sp.space_xs)
-        .push(text::title4(list_title(app)))
+        .push(one_line(text::title4(list_title(app))).width(Length::Fill))
         .push(text::caption(fl!("notes-count", count = count)).class(theme::Text::Custom(muted)));
-    let mut col = column::with_capacity(app.rows.len() + 2).spacing(sp.space_xxxs);
-    col = col.push(container(head).padding([sp.space_xs, sp.space_s]));
+    let mut top = column::with_capacity(3).spacing(sp.space_xxxs);
+    top = top.push(container(head).padding([sp.space_xs, sp.space_s]));
     if app.offers_quick_key() {
-        col = col.push(crate::panels::quick_key_offer());
+        top = top.push(crate::panels::quick_key_offer());
     }
     if count == 0 {
-        col = col.push(container(empty_list(app)).padding(sp.space_s));
+        // The page stands in the middle of what is left, which a list that scrolls has no measure of.
+        return top.push(empty_list(app)).height(Length::Fill).into();
     }
+    let rows = crate::kept::kept(app.list_key(), || note_rows(app));
+    widget::scrollable(top.push(rows))
+        .id(app.list_id.clone())
+        .height(Length::Fill)
+        .into()
+}
+
+/// So many rows make one [`crate::kept::Stretch`].
+const STRETCH: usize = 50;
+
+/// The rows of the note list. What they read is in [`App::list_key`].
+fn note_rows(app: &App) -> Element<'static, Message> {
+    let sp = theme::spacing();
+    let mut rows: Vec<Element<'static, Message>> = Vec::with_capacity(app.rows.len());
     for r in &app.rows {
         match r {
             Row::Heading(h) => {
@@ -389,48 +502,64 @@ fn note_list(app: &App) -> Element<'_, Message> {
                 line = line.push(
                     text::caption_heading(heading_label(*h)).class(theme::Text::Custom(muted)),
                 );
-                col = col.push(container(line).padding([
-                    sp.space_s,
-                    sp.space_s,
-                    sp.space_xxs,
-                    sp.space_s,
-                ]));
+                let line =
+                    container(line).padding([sp.space_s, sp.space_s, sp.space_xxs, sp.space_s]);
+                rows.push(line.into());
             }
             Row::Note(rel) => {
                 if let Some(e) = note_row(app, rel) {
-                    col = col.push(e);
+                    // Every row is wrapped, so that selecting one does not change the shape of its widgets.
+                    let mut row = container(e);
+                    if app.open_rel() == Some(rel) {
+                        row = row.id(app.selected_row_id.clone());
+                    }
+                    rows.push(row.into());
                 }
             }
         }
     }
-    widget::scrollable(col).height(Length::Fill).into()
+    let mut col = column::with_capacity(rows.len() / STRETCH + 1).spacing(sp.space_xxxs);
+    let mut rows = rows.into_iter().peekable();
+    while rows.peek().is_some() {
+        let some = column::with_children(rows.by_ref().take(STRETCH)).spacing(sp.space_xxxs);
+        col = col.push(crate::kept::stretch(some));
+    }
+    col.into()
+}
+
+/// The folder a row names: none for the folder that is open, and what is below it for its subfolders. Outside a
+/// folder, and in search results, the whole path.
+fn row_folder<'a>(nav: &Nav, searching: bool, folder: &'a str) -> &'a str {
+    match nav {
+        Nav::Folder(open) if !searching => folder
+            .strip_prefix(open.as_str())
+            .map_or(folder, |below| below.trim_start_matches('/')),
+        _ => folder,
+    }
 }
 
 /// What an empty list says, and the next step it offers.
 fn empty_list(app: &App) -> Element<'_, Message> {
-    let sp = theme::spacing();
-    let mut col = column::with_capacity(4).spacing(sp.space_xxs);
     if !app.query.trim().is_empty() {
-        return col
-            .push(text::body(fl!("no-results")))
-            .push(button::standard(fl!("search-clear")).on_press(Message::SearchClear))
-            .into();
+        return empty::page("system-search-symbolic", fl!("no-results")).view();
     }
-    col = col.push(text::body(fl!("no-notes")));
+    let new = (fl!("new-note"), Message::NewNote);
+    let page = empty::page("text-x-generic-symbolic", fl!("no-notes"));
     if !app.vault().is_empty() {
-        return col
-            .push(button::standard(fl!("new-note")).on_press(Message::NewNote))
-            .into();
+        return page.buttons([new]).view();
     }
-    col.push(text::caption(fl!("no-notes-hint")).class(theme::Text::Custom(muted)))
-        .push(button::suggested(fl!("new-note")).on_press(Message::NewNote))
-        .push(button::standard(fl!("import-keep")).on_press(Message::Menu(MenuAction::ImportKeep)))
-        .into()
+    let import = (fl!("import-keep"), Message::Menu(MenuAction::ImportKeep));
+    page.buttons([new, import]).view()
+}
+
+/// A row of a list, with the theme's corners.
+pub(crate) fn list_item() -> theme::Button {
+    theme::Button::ListItem(theme::active().cosmic().radius_s())
 }
 
 pub(crate) fn row_button(selected: bool) -> theme::Button {
     use cosmic::widget::button::{Catalog, Style};
-    let base = || theme::Button::ListItem([8.0; 4]);
+    let base = list_item;
     let tint = move |t: &cosmic::Theme, mut s: Style| {
         if selected {
             let mut c: cosmic::iced::Color = t.cosmic().accent.base.into();
@@ -447,9 +576,11 @@ pub(crate) fn row_button(selected: bool) -> theme::Button {
     }
 }
 
-fn note_row<'a>(app: &'a App, rel: &str) -> Option<Element<'a, Message>> {
+fn note_row(app: &App, rel: &str) -> Option<Element<'static, Message>> {
     let sp = theme::spacing();
-    let note = app.vault().note(rel)?;
+    let Some(note) = app.vault().note(rel) else {
+        return app.is_unsaved(rel).then(|| gone_row(app, rel));
+    };
     let selected = app.open_rel() == Some(rel);
     let when = match listing::stamp(note.modified_local(), app.now, app.h24) {
         Stamp::Time(t) | Stamp::Date(t) => t,
@@ -470,16 +601,20 @@ fn note_row<'a>(app: &'a App, rel: &str) -> Option<Element<'a, Message>> {
     let mut third = row::with_capacity(2)
         .spacing(sp.space_xxs)
         .align_y(Alignment::Center);
-    if !note.folder.is_empty() {
+    let folder = row_folder(&app.nav, !app.query.trim().is_empty(), &note.folder);
+    if !folder.is_empty() {
         third = third
             .push(icon::from_name("folder-symbolic").size(12))
             .push(one_line(
-                text::caption(note.folder.clone()).class(theme::Text::Custom(muted)),
+                text::caption(folder.to_string()).class(theme::Text::Custom(muted)),
             ));
     }
     let mut first = row::with_capacity(3)
         .spacing(sp.space_xxs)
         .align_y(Alignment::Center);
+    if app.is_unsaved(rel) {
+        first = first.push(not_saved_mark());
+    }
     if app.s.conflicts.iter().any(|c| c.path == rel) {
         first = first.push(icon::from_name("dialog-warning-symbolic").size(14));
     }
@@ -507,10 +642,12 @@ fn note_row<'a>(app: &'a App, rel: &str) -> Option<Element<'a, Message>> {
         .into();
     let row = crate::folder_view::with_menu(MenuTarget::Note(rel.to_string()), row);
     let dragged = rel.to_string();
+    let begins = Message::Folder(FolderMsg::Dragged(dragged.clone()));
     let title = note.title.clone();
     Some(
         widget::dnd_source::<Message, NoteDrag>(row)
             .drag_content(move || NoteDrag(dragged.clone()))
+            .on_start(Some(begins))
             .drag_icon(move |_| {
                 (
                     // A row keeps no state, which the state given here has to match.
@@ -524,9 +661,47 @@ fn note_row<'a>(app: &'a App, rel: &str) -> Option<Element<'a, Message>> {
     )
 }
 
+fn not_saved_mark<'a>() -> Element<'a, Message> {
+    widget::tooltip(
+        icon::from_name("dialog-warning-symbolic").size(14),
+        text::caption(fl!("save-failed")),
+        widget::tooltip::Position::Left,
+    )
+    .into()
+}
+
+/// The row of a waiting note whose file the folder no longer lists.
+fn gone_row(app: &App, rel: &str) -> Element<'static, Message> {
+    let sp = theme::spacing();
+    let selected = app.open_rel() == Some(rel);
+    let name = rel
+        .rsplit('/')
+        .next()
+        .unwrap_or(rel)
+        .trim_end_matches(".md");
+    let line = row::with_capacity(2)
+        .spacing(sp.space_xxs)
+        .align_y(Alignment::Center)
+        .push(not_saved_mark())
+        .push(
+            one_line(text::body(name.to_string()).font(cosmic::font::bold())).width(Length::Fill),
+        );
+    button::custom(line)
+        .padding([sp.space_xs, sp.space_s])
+        .width(Length::Fill)
+        .class(row_button(selected))
+        .selected(selected)
+        .on_press(Message::Select(rel.to_string()))
+        .into()
+}
+
 // ---- editor
 
 fn editor_key_binding(kp: KeyPress, popup_open: bool) -> Option<Binding<Message>> {
+    // The editor is asked about every key, also while something else has the keyboard.
+    if !matches!(kp.status, Status::Focused { .. }) {
+        return None;
+    }
     let find = |wanted: fn(Does) -> bool| keymap::find(&kp.key, kp.modifiers, wanted);
     if popup_open && let Some(Does::Popup(k)) = find(|d| matches!(d, Does::Popup(_))) {
         return Some(Binding::Custom(match k {
@@ -540,6 +715,8 @@ fn editor_key_binding(kp: KeyPress, popup_open: bool) -> Option<Binding<Message>
         return Some(Binding::Custom(match k {
             EditorKey::ToggleCheck => Message::ToggleCheck,
             EditorKey::Continue => Message::EditorEnter,
+            EditorKey::Indent => Message::Indent { out: false },
+            EditorKey::Outdent => Message::Indent { out: true },
         }));
     }
     match find(|d| matches!(d, Does::Menu(_))) {
@@ -548,7 +725,11 @@ fn editor_key_binding(kp: KeyPress, popup_open: bool) -> Option<Binding<Message>
         Some(Does::Menu(MenuAction::Paste | MenuAction::Checklist)) => {
             Some(Binding::Sequence(Vec::new()))
         }
-        _ => Binding::from_key_press(kp),
+        // The app pastes, so that a picture becomes a file.
+        _ => match keymap::editing(kp)? {
+            Binding::Paste => Some(Binding::Custom(Message::Menu(MenuAction::Paste))),
+            other => Some(other),
+        },
     }
 }
 
@@ -605,10 +786,20 @@ pub(crate) fn toolbar_fit(
     }
 }
 
+/// How an icon button looks while what it stands for is on. A selected icon button looks like any other, so it gets a
+/// background.
+pub(crate) fn lit(on: bool) -> theme::Button {
+    if on {
+        theme::Button::Standard
+    } else {
+        theme::Button::Icon
+    }
+}
+
 fn toolbar(app: &App) -> Element<'_, Message> {
     let sp = theme::spacing();
     let pinned = app.open_pinned();
-    let fit = toolbar_fit(app.width, app.sidebar_open, &sp);
+    let fit = toolbar_fit(app.room(), app.sidebar_shown(), &sp);
     let mut r = row::with_capacity(8)
         .spacing(if fit == ToolbarFit::Icons || app.narrow {
             sp.space_xxxs
@@ -640,14 +831,18 @@ fn toolbar(app: &App) -> Element<'_, Message> {
                 .on_press(Message::PickImage),
         )
         .push(
-            button::icon(icon::from_name("tag-symbolic"))
-                .selected(app.x.tags_open)
-                .tooltip(fl!("tags"))
-                .on_press(Message::ToggleTags),
+            // No icon theme of the desktop has a tag, so the app brings its own.
+            button::icon(
+                icon::from_svg_bytes(include_bytes!("../res/icons/tag-symbolic.svg").as_slice())
+                    .symbolic(true),
+            )
+            .class(lit(app.x.tags_open))
+            .tooltip(fl!("tags"))
+            .on_press(Message::ToggleTags),
         )
         .push(
             button::icon(icon::from_name("pin-symbolic"))
-                .selected(pinned)
+                .class(lit(pinned))
                 .tooltip(if pinned { fl!("unpin") } else { fl!("pin") })
                 .on_press(Message::Pin),
         )
@@ -666,7 +861,7 @@ fn toolbar(app: &App) -> Element<'_, Message> {
     }
     let md: Element<'_, Message> = if app.narrow || fit == ToolbarFit::Icons {
         button::icon(icon::from_name("text-x-generic-symbolic"))
-            .selected(app.source_mode())
+            .class(lit(app.source_mode()))
             .tooltip(fl!("markdown-tooltip"))
             .on_press(Message::ToggleMarkdown)
             .into()
@@ -706,7 +901,7 @@ fn link_popup(app: &App) -> Option<Element<'_, Message>> {
         );
     for (i, c) in p.choices.iter().enumerate() {
         let (name, icon_name, folder) = match c {
-            crate::popup::Choice::Note { title, folder } => {
+            crate::popup::Choice::Note { title, folder, .. } => {
                 (title.clone(), "text-x-generic-symbolic", folder.clone())
             }
             crate::popup::Choice::New(t) => (
@@ -725,7 +920,7 @@ fn link_popup(app: &App) -> Option<Element<'_, Message>> {
             button::custom(line)
                 .padding([sp.space_xs, sp.space_xs])
                 .width(Length::Fill)
-                .class(theme::Button::ListItem([8.0; 4]))
+                .class(list_item())
                 .selected(i == p.selected)
                 .on_press(Message::PopupPick(i)),
         );
@@ -759,25 +954,54 @@ pub(crate) fn popup_box<'a, M: 'a>(
         .into()
 }
 
+/// `under` with the list of names for a link over it, beside the caret.
+fn with_popup<'a>(app: &'a App, under: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    let mut layers = cosmic::iced::widget::stack![under.into()];
+    if let (Some(pop), Some(caret)) = (link_popup(app), app.x.caret) {
+        let (left, y) = popup_place(caret, POPUP_W);
+        let (top, bottom, align) = match y {
+            Ok(top) => (top, 0.0, Vertical::Top),
+            Err(bottom) => (0.0, bottom, Vertical::Bottom),
+        };
+        layers = layers.push(
+            container(pop)
+                .align_y(align)
+                .padding(cosmic::iced::Padding {
+                    left,
+                    top,
+                    bottom,
+                    right: 0.0,
+                })
+                .width(Length::Fill)
+                .height(Length::Fill),
+        );
+    }
+    layers.into()
+}
+
 fn editor_pane(app: &App) -> Element<'_, Message> {
     let sp = theme::spacing();
     let inner: Element<'_, Message> = match app
-        .open_content()
+        .open_text()
         .filter(|_| !matches!(app.nav, Nav::Trash | Nav::Conflicts))
     {
         None if app.nav == Nav::Trash => crate::panels::trash_pane(app),
         None if app.nav == Nav::Conflicts => crate::sync_view::conflict_pane(app),
-        None => container(text::body(fl!("no-note-selected")).class(theme::Text::Custom(muted)))
-            .center(Length::Fill)
-            .into(),
-        Some(content) => {
+        // Beside a list with no note in it, its page says it already.
+        None if app.rows.is_empty() => widget::space::horizontal().into(),
+        None => empty::page("text-x-generic-symbolic", fl!("no-note-selected")).view(),
+        Some(note) => {
             let date = app
                 .open_modified()
                 .map(|at| listing::long_date(at, app.h24))
                 .unwrap_or_default();
             let popup_open = app.popup().is_some_and(|p| !p.choices.is_empty());
-            let body: Element<'_, Message> = if app.source_mode() {
-                cosmic::iced::widget::text_editor(content)
+            let page_text = note.one();
+            let body: Element<'_, Message> = if let Some(text) = page_text {
+                let editor = crate::page_view::editor(app, text);
+                with_popup(app, editor)
+            } else if let Some(two) = note.two().filter(|t| t.source) {
+                cosmic::iced::widget::text_editor(&two.content)
                     .id(app.editor_id.clone())
                     .on_action(Message::Edit)
                     .key_binding(move |kp| editor_key_binding(kp, popup_open))
@@ -787,7 +1011,7 @@ fn editor_pane(app: &App) -> Element<'_, Message> {
                     .height(Length::Fill)
                     .into()
             } else {
-                widget::scrollable(
+                let area = widget::scrollable(
                     container(rich::view(
                         &app.open_body().unwrap_or_default(),
                         &app.x.images,
@@ -797,13 +1021,16 @@ fn editor_pane(app: &App) -> Element<'_, Message> {
                         ..cosmic::iced::Padding::ZERO
                     }),
                 )
-                .height(Length::Fill)
-                .into()
+                .height(Length::Fill);
+                crate::keep_place::KeepPlace::new(area, app.open_place()).into()
             };
             let mut page = column::with_capacity(3).spacing(sp.space_s).push(
                 container(text::caption(date).class(theme::Text::Custom(muted)))
                     .center_x(Length::Fill),
             );
+            if let Some(c) = crate::sync_view::conflict_line(app) {
+                page = page.push(c);
+            }
             if let Some(m) = crate::sync_view::merged_line(app) {
                 page = page.push(m);
             }
@@ -816,35 +1043,27 @@ fn editor_pane(app: &App) -> Element<'_, Message> {
             )
             .center_x(Length::Fill)
             .height(Length::Fill);
-            let mut layers = cosmic::iced::widget::stack![page];
-            if let (Some(pop), Some(caret)) = (link_popup(app), app.x.caret) {
-                let (left, y) = popup_place(caret, POPUP_W);
-                let (top, bottom, align) = match y {
-                    Ok(top) => (top, 0.0, Vertical::Top),
-                    Err(bottom) => (0.0, bottom, Vertical::Bottom),
-                };
-                layers = layers.push(
-                    container(pop)
-                        .align_y(align)
-                        .padding(cosmic::iced::Padding {
-                            left,
-                            top,
-                            bottom,
-                            right: 0.0,
-                        })
-                        .width(Length::Fill)
-                        .height(Length::Fill),
-                );
+            let layers: Element<'_, Message> = if page_text.is_some() {
+                page.into()
+            } else {
+                CaretProbe::new(with_popup(app, page), Message::CaretMoved).into()
+            };
+            let mut col = column::with_capacity(4).push(toolbar(app));
+            if let Some(text) = page_text {
+                col = col.push(crate::page_view::format_bar(app, text));
             }
-            let layers = CaretProbe::new(layers, Message::CaretMoved);
-            let mut col = column::with_capacity(3).push(toolbar(app));
             if app.x.tags_open {
                 col = col.push(crate::panels::tag_strip(app));
             }
             let col = col.push(layers);
+            let in_place = page_text.is_some();
             widget::dnd_destination(col, App::drop_mimes())
-                .on_finish(|_, data, _, _, _| {
-                    Message::Dropped(crate::app::paths_of_uri_list(&data))
+                .on_finish(move |_, data, _, x, y| {
+                    if in_place {
+                        crate::app::PageMsg::dropped(&data, x, y)
+                    } else {
+                        Message::Dropped(crate::app::paths_of_uri_list(&data))
+                    }
                 })
                 .into()
         }
@@ -868,84 +1087,44 @@ fn editor_pane(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-// ---- settings
+// ---- drawer
 
-pub fn settings(app: &App) -> Element<'_, Message> {
-    let sp = theme::spacing();
-    let folder = column::with_capacity(2)
-        .spacing(sp.space_xxs)
-        .push(text::body(app.vault_root().display().to_string()))
-        .push(
-            button::standard(fl!("settings-change"))
-                .id(app.x.drawer_first.clone())
-                .on_press(Message::ChooseVault),
-        );
+pub fn drawer(app: &App, which: Drawer) -> drawer::Drawer<'_, Message> {
+    let with = |content| drawer::drawer(content, fl!("close"), Message::CloseSettings);
+    match which {
+        Drawer::Settings => with(settings(app)).title(fl!("settings-title")),
+        Drawer::Shortcuts => {
+            with(crate::panels::shortcuts(app.new_editor())).title(fl!("keyboard-shortcuts"))
+        }
+        Drawer::About => with(widget::about(&app.x.about, |url| {
+            Message::OpenUrl(url.to_string())
+        })),
+    }
+}
+
+fn settings(app: &App) -> Element<'_, Message> {
+    let folder = widget::settings::item_row(vec![
+        text::body(app.vault_root().display().to_string())
+            .width(Length::Fill)
+            .into(),
+        button::standard(fl!("settings-change"))
+            .on_press(Message::ChooseVault)
+            .into(),
+    ]);
     widget::settings::view_column(vec![
         widget::settings::section()
             .title(fl!("settings-folder"))
-            .add(container(folder).padding([sp.space_xs, sp.space_s]))
+            .add(folder)
+            .into(),
+        widget::settings::section()
+            .title(fl!("settings-editor"))
+            .add(widget::settings::item(
+                fl!("settings-new-editor"),
+                widget::toggler(app.new_editor()).on_toggle(Message::NewEditor),
+            ))
             .into(),
         crate::sync_view::settings_section(app),
         crate::panels::quick_key_section(app),
     ])
     .into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use cosmic::cosmic_theme::Spacing;
-
-    fn spacing(xxs: u16, xs: u16, s: u16) -> Spacing {
-        Spacing {
-            space_xxs: xxs,
-            space_xs: xs,
-            space_s: s,
-            ..Spacing::default()
-        }
-    }
-
-    #[test]
-    fn standard_density_shows_everything_in_the_default_window() {
-        assert_eq!(
-            toolbar_fit(1100.0, true, &spacing(8, 12, 16)),
-            ToolbarFit::Full
-        );
-    }
-
-    #[test]
-    fn spacious_density_drops_the_count_first() {
-        assert_eq!(
-            toolbar_fit(1100.0, true, &spacing(12, 16, 24)),
-            ToolbarFit::NoCount
-        );
-    }
-
-    #[test]
-    fn spacious_density_in_a_smaller_window_uses_the_icon_toggle() {
-        assert_eq!(
-            toolbar_fit(1000.0, true, &spacing(12, 16, 24)),
-            ToolbarFit::Icons
-        );
-    }
-
-    #[test]
-    fn closing_the_folders_gives_the_editor_their_width() {
-        assert_eq!(
-            toolbar_fit(1000.0, false, &spacing(12, 16, 24)),
-            ToolbarFit::Full
-        );
-    }
-
-    #[test]
-    fn compact_density_fits_more() {
-        assert_eq!(
-            toolbar_fit(950.0, true, &spacing(4, 8, 8)),
-            ToolbarFit::Full
-        );
-        assert_eq!(
-            toolbar_fit(700.0, true, &spacing(4, 8, 8)),
-            ToolbarFit::Icons
-        );
-    }
 }

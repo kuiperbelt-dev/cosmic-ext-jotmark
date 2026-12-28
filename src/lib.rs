@@ -4,9 +4,16 @@
 
 #[macro_use]
 mod say;
+pub mod address;
 pub mod app;
 pub mod caret;
+pub mod carried;
 pub mod cli;
+mod clip_read;
+/// The waiting part of the patched clipboard library, built here so that its test runs with the app's.
+#[cfg(test)]
+#[path = "../vendor/smithay-clipboard/src/wait.rs"]
+mod clipboard_wait;
 pub mod clock;
 pub mod editing;
 pub mod fl;
@@ -14,25 +21,31 @@ pub mod folder_view;
 pub mod highlight;
 pub mod history;
 pub mod import_view;
+mod keep_place;
+pub mod kept;
 pub mod keymap;
 pub mod keys;
 mod leave;
 pub mod listing;
-mod menus;
-mod named;
+pub mod page_view;
 pub mod panels;
+mod pending;
 mod pointer;
 pub mod popup;
 pub mod quick;
+mod reveal;
 pub mod rich;
 pub mod settings;
 pub mod sync_view;
 pub mod syncing;
+pub mod text;
 pub mod view;
 
 /// The application id, also the D-Bus name of the single running window. libcosmic turns the id into an object path
-/// by replacing dots with slashes and does not replace hyphens, which a path may not hold, so the id uses underscores.
-pub const APP_ID: &str = "io.github.prestonbrown.cosmic_ext_jotmark";
+/// by replacing dots with slashes, so it holds nothing a path may not.
+pub const APP_ID: &str = "dev.kuiperbelt.Jotmark";
+/// The id up to version 0.1.1. Settings, sync records, saved passwords and dock pins name it.
+pub const OLD_APP_ID: &str = "io.github.prestonbrown.cosmic_ext_jotmark";
 
 /// The name shown in the window, the launcher entry and the About text. The .desktop and metainfo files carry it too.
 pub const DISPLAY_NAME: &str = "Jotmark";
@@ -57,8 +70,13 @@ pub fn in_flatpak() -> bool {
     std::env::var_os("FLATPAK_ID").is_some()
 }
 
-/// The folder opened when none is named: `~/Notes`.
+/// The notes folder a new user gets: `Notes` in the Documents folder, or in the home folder of a system without one.
 pub fn default_vault() -> std::path::PathBuf {
+    dirs::document_dir().map_or_else(home_vault, |d| d.join("Notes"))
+}
+
+/// `~/Notes`, which settings without a folder stand for when it is or was there.
+pub fn home_vault() -> std::path::PathBuf {
     std::env::var_os("HOME")
         .map(std::path::PathBuf::from)
         .unwrap_or_default()

@@ -5,6 +5,7 @@ mod say;
 
 use cosmic::iced::Size;
 use cosmic_ext_jotmark::app::{App, Cli, DEFAULT_SIZE, Flags};
+use cosmic_ext_jotmark::carried::{self, OldWindow};
 use cosmic_ext_jotmark::cli::{self, Command, USAGE};
 
 fn usage() -> ! {
@@ -34,8 +35,20 @@ fn main() {
         Err(_) => usage(),
     };
     let named = match cli::parse(&args) {
-        Some(Command::Window(named)) => named,
+        Some(Command::Window(named)) => {
+            if let Some(old) = OldWindow::find() {
+                old.show();
+                return;
+            }
+            carried::take_over();
+            named
+        }
         Some(Command::QuickNote(named)) => {
+            if OldWindow::find().is_some() {
+                carried::use_old_folders();
+            } else {
+                carried::take_over();
+            }
             if let Err(e) = cosmic_ext_jotmark::quick::run(vault_for(named)) {
                 stopped(e);
             }
@@ -54,6 +67,7 @@ fn main() {
     };
     let vault = vault_for(named);
     let settings = cosmic::app::Settings::default()
+        .exit_on_close(false)
         .size(Size::new(DEFAULT_SIZE.0, DEFAULT_SIZE.1))
         .size_limits(
             cosmic::iced::Limits::NONE

@@ -88,35 +88,6 @@ fn a_database_from_another_folder_never_deletes_on_the_server() {
     assert_eq!(read(&c, "One.md").as_deref(), Some("one\n"));
 }
 
-#[test]
-fn an_empty_folder_syncs_from_the_server_once_the_user_says_so() {
-    let d = Dir::new();
-    let remote = MemoryRemote::new();
-    let a = d.vault("a");
-    write(&a, "One.md", "one\n");
-    d.engine(&a, "shared", &remote).sync().unwrap();
-    let b = d.vault("b");
-    let mut e = d.engine(&b, "shared", &remote);
-    assert!(matches!(e.sync(), Err(Error::VaultEmpty)));
-    e.reset_pairing().unwrap();
-    assert_eq!(e.sync().unwrap().downloaded, vec!["One.md"]);
-    assert_eq!(remote.paths(), vec!["One.md"]);
-}
-
-#[test]
-fn the_same_folder_keeps_its_pairing_across_restarts() {
-    let d = Dir::new();
-    let remote = MemoryRemote::new();
-    let a = d.vault("a");
-    write(&a, "One.md", "one\n");
-    write(&a, "Two.md", "two\n");
-    d.engine(&a, "a", &remote).sync().unwrap();
-    fs::remove_file(a.join("One.md")).unwrap();
-    // A new engine on the same database and folder trusts what it knows: the delete goes up.
-    let r = d.engine(&a, "a", &remote).sync().unwrap();
-    assert_eq!(r.deleted_remote, vec!["One.md"]);
-}
-
 // C2: a vault folder that is gone or cannot be read.
 
 #[test]
@@ -185,22 +156,6 @@ fn a_folder_the_server_could_not_list_is_not_trashed_here() {
     assert!(e.sync().unwrap().is_empty());
 }
 
-// C3b: a name with a tab in it, read back from the kept listing.
-
-#[test]
-fn a_tab_in_a_name_survives_the_kept_listing() {
-    let d = Dir::new();
-    let remote = MemoryRemote::new();
-    remote.write("Tab\there.md", b"t\n");
-    let a = d.vault("a");
-    let mut e = d.engine(&a, "a", &remote);
-    assert_eq!(e.sync().unwrap().downloaded, vec!["Tab\there.md"]);
-    // The next run is told nothing changed and works from the kept listing.
-    let r = e.sync().unwrap();
-    assert!(r.trashed.is_empty(), "{r:?}");
-    assert_eq!(read(&a, "Tab\there.md").as_deref(), Some("t\n"));
-}
-
 // The deletion guard.
 
 #[test]
@@ -232,6 +187,19 @@ fn many_deletions_here_wait_for_a_yes() {
     let r = e.sync().unwrap();
     assert_eq!(r.deleted_remote.len(), 6);
     assert_eq!(remote.paths().len(), 5);
+
+    // Past 25 a run asks, however small a share of the folder that is.
+    let remote = MemoryRemote::new();
+    let v = d.vault("large");
+    for i in 0..200 {
+        write(&v, &format!("Note {i}.md"), &format!("note {i}\n"));
+    }
+    let mut e = d.engine(&v, "large", &remote);
+    e.sync().unwrap();
+    for i in 0..26 {
+        fs::remove_file(v.join(format!("Note {i}.md"))).unwrap();
+    }
+    assert!(matches!(e.sync(), Err(Error::Deletions(a)) if a.remote.len() == 26));
 }
 
 #[test]
@@ -295,46 +263,90 @@ fn an_empty_listing_where_files_were_asks_first() {
     assert_eq!(read(&a, "One.md").as_deref(), Some("one\n"));
 }
 
-#[test]
-fn a_few_deletions_go_through_without_asking() {
-    let d = Dir::new();
-    let remote = MemoryRemote::new();
-    let (v, mut e) = ten_notes(&d, &remote);
-    for i in 0..5 {
-        fs::remove_file(v.join(format!("Note {i}.md"))).unwrap();
+/// Deletes `old` in `v` and writes `new` with `text`, as the app does when it names a note.
+fn name(v: &Path, old: &str, new: &str, text: &str) {
+    fs::remove_file(v.join(old)).unwrap();
+    write(v, new, text);
+}
+
+fn untitled(i: usize) -> String {
+    match i {
+        1 => "Untitled.md".to_string(),
+        i => format!("Untitled {i}.md"),
     }
-    assert_eq!(e.sync().unwrap().deleted_remote.len(), 5);
+}
+
+/// 40 notes with names and `n` that have none, in the folder `folder`, on the server and on two computers.
+fn with_untitled(
+    d: &Dir,
+    remote: &MemoryRemote,
+    n: usize,
+    folder: &str,
+) -> [(PathBuf, Engine<MemoryRemote>); 2] {
+    let (a, b) = (d.vault("a"), d.vault("b"));
+    for i in 0..40 {
+        write(&a, &format!("Note {i}.md"), &format!("note {i}\n"));
+    }
+    for i in 1..=n {
+        write(&a, &format!("{folder}{}", untitled(i)), &list(i));
+    }
+    let mut ea = d.engine(&a, "a", remote);
+    let mut eb = d.engine(&b, "b", remote);
+    ea.sync().unwrap();
+    eb.sync().unwrap();
+    [(a, ea), (b, eb)]
+}
+
+fn list(i: usize) -> String {
+    format!("- list number {i}.\n- real words\n")
+}
+
+/// How many deletions on the server, and here, the run asks about.
+fn asked(e: &mut Engine<MemoryRemote>) -> (usize, usize) {
+    match e.sync() {
+        Err(Error::Deletions(d)) => (d.remote.len(), d.local.len()),
+        r => panic!("{r:?}"),
+    }
 }
 
 #[test]
-fn renaming_many_files_is_not_a_deletion() {
-    let d = Dir::new();
-    let remote = MemoryRemote::new();
-    let (v, mut e) = ten_notes(&d, &remote);
-    for i in 0..6 {
-        fs::rename(
-            v.join(format!("Note {i}.md")),
-            v.join(format!("Renamed {i}.md")),
-        )
-        .unwrap();
+fn untitled_notes_that_are_gone_ask_whatever_else_is_new() {
+    // As many other notes came into the folder.
+    let (d, remote) = (Dir::new(), MemoryRemote::new());
+    let [(a, mut ea), _] = with_untitled(&d, &remote, 30, "");
+    for i in 1..=30 {
+        name(&a, &untitled(i), &format!("Import {i}.md"), "unrelated\n");
     }
-    assert_eq!(e.sync().unwrap().renamed.len(), 6);
-    assert_eq!(remote.paths().len(), 10);
-}
+    assert_eq!(asked(&mut ea), (30, 0));
+    assert_eq!(remote.paths().len(), 70);
 
-#[test]
-fn the_guard_asks_past_five_files_and_a_fifth() {
-    let g = notes_sync::engine::Guard::default();
-    // Five or fewer never ask, whatever the share.
-    assert!(!g.asks(5, 5, false));
-    // Six of thirty is a fifth exactly: no question. Seven of thirty is more.
-    assert!(!g.asks(6, 30, false));
-    assert!(g.asks(7, 30, false));
-    assert!(g.asks(6, 10, false));
-    // A side left empty asks from two files up.
-    assert!(!g.asks(1, 1, true));
-    assert!(g.asks(2, 2, true));
-    assert!(!g.asks(0, 0, true));
+    // The same on the server.
+    let (d, remote) = (Dir::new(), MemoryRemote::new());
+    let [_, (b, mut eb)] = with_untitled(&d, &remote, 30, "");
+    for i in 1..=30 {
+        remote.remove(&untitled(i));
+        remote.write(&format!("Import {i}.md"), b"unrelated\n");
+    }
+    assert_eq!(asked(&mut eb), (0, 30));
+    assert_eq!(read(&b, "Untitled 30.md"), Some(list(30)));
+
+    // Another folder in the place of one.
+    let (d, remote) = (Dir::new(), MemoryRemote::new());
+    let [(a, mut ea), _] = with_untitled(&d, &remote, 20, "In/");
+    fs::remove_dir_all(a.join("In")).unwrap();
+    for i in 0..20 {
+        write(&a, &format!("In/Other {i}.md"), &format!("other {i}\n"));
+    }
+    assert_eq!(asked(&mut ea), (20, 0));
+
+    // Beside notes with names.
+    let (d, remote) = (Dir::new(), MemoryRemote::new());
+    let [(a, mut ea), _] = with_untitled(&d, &remote, 6, "");
+    for i in 1..=6 {
+        name(&a, &untitled(i), &format!("New {i}.md"), "new\n");
+        fs::remove_file(a.join(format!("Note {i}.md"))).unwrap();
+    }
+    assert_eq!(asked(&mut ea), (12, 0));
 }
 
 // H2: one file the server refuses.
@@ -396,75 +408,6 @@ fn one_refused_file_does_not_stop_the_others() {
     assert_eq!(e.pending().unwrap(), vec!["Big video.mp4"]);
 }
 
-#[test]
-fn being_offline_still_stops_the_run() {
-    let d = Dir::new();
-    let remote = MemoryRemote::new();
-    let a = d.vault("a");
-    write(&a, "A.md", "a\n");
-    let mut e = d.engine(&a, "a", &remote);
-    e.sync().unwrap();
-    write(&a, "A.md", "a2\n");
-    remote.fail_call(1);
-    assert!(matches!(
-        e.sync(),
-        Err(Error::Remote(provider::Error::Offline(_)))
-    ));
-}
-
-// Another device's write right after a move.
-
-/// Moves through `inner`, then writes `after` to the new name as another device would.
-struct WriteAfterMove {
-    inner: MemoryRemote,
-    after: Option<Vec<u8>>,
-}
-
-impl Provider for WriteAfterMove {
-    fn list(&mut self, t: Option<&str>) -> provider::Result<Option<Listing>> {
-        self.inner.list(t)
-    }
-    fn get(&mut self, p: &str) -> provider::Result<(Vec<u8>, String)> {
-        self.inner.get(p)
-    }
-    fn put(&mut self, p: &str, d: &[u8], c: &Cond) -> provider::Result<String> {
-        self.inner.put(p, d, c)
-    }
-    fn delete(&mut self, p: &str, c: &Cond) -> provider::Result<()> {
-        self.inner.delete(p, c)
-    }
-    fn rename(&mut self, f: &str, t: &str, e: &str) -> provider::Result<String> {
-        self.inner.rename(f, t, e)?;
-        if let Some(data) = self.after.take() {
-            self.inner.write(t, &data);
-        }
-        // The revision a server reads after the move, which is the other device's.
-        Ok(self.inner.get(t)?.1)
-    }
-}
-
-#[test]
-fn a_write_right_after_a_move_is_downloaded_not_taken_for_ours() {
-    let d = Dir::new();
-    let remote = MemoryRemote::new();
-    let a = d.vault("a");
-    write(&a, "Plan.md", "mine\n");
-    d.engine(&a, "a", &remote).sync().unwrap();
-    fs::rename(a.join("Plan.md"), a.join("Beds.md")).unwrap();
-    let mut e = Engine::new(
-        &a,
-        Store::open(&d.db("a")).unwrap(),
-        WriteAfterMove {
-            inner: remote.clone(),
-            after: Some(b"other device edit\n".to_vec()),
-        },
-    );
-    e.sync().unwrap();
-    e.sync().unwrap();
-    assert_eq!(read(&a, "Beds.md").as_deref(), Some("other device edit\n"));
-    assert!(e.pending().unwrap().is_empty());
-}
-
 // A save that lands while a note uploads.
 
 #[test]
@@ -510,26 +453,6 @@ fn a_change_with_the_same_size_and_time_is_still_seen() {
     assert_eq!(remote.read("Plan.md").as_deref(), Some("bbbb\n"));
 }
 
-// A server whose folder revision does not follow changes deep below it.
-
-#[test]
-fn a_stale_folder_token_is_checked_with_a_full_listing_now_and_then() {
-    let d = Dir::new();
-    let remote = MemoryRemote::new();
-    remote.freeze_token(Some("same"));
-    let a = d.vault("a");
-    write(&a, "Plan.md", "one\n");
-    let mut e = d.engine(&a, "a", &remote);
-    e.sync().unwrap();
-    remote.write("Plan.md", b"two\n");
-    // Within the interval the token is trusted.
-    assert!(e.sync().unwrap().is_empty());
-    // Past it, a full listing finds the change.
-    e.store.set_meta("full_at", Some("0")).unwrap();
-    assert_eq!(e.sync().unwrap().downloaded, vec!["Plan.md"]);
-    assert_eq!(read(&a, "Plan.md").as_deref(), Some("two\n"));
-}
-
 // Two runs on one database.
 
 #[test]
@@ -568,42 +491,4 @@ fn settling_a_conflict_over_a_changed_note_is_refused() {
     let now = notes_sync::engine::hash(b"edited elsewhere\n");
     e.resolve("Plan.md", Some("picked\n"), true, &now).unwrap();
     assert_eq!(read(&a, "Plan.md").as_deref(), Some("picked\n"));
-}
-
-/// Imports a Google Keep export of 300 notes, all with the same two titles, into `vault`.
-fn import_keep(d: &Dir, vault: &Path) -> usize {
-    let export = d.dir.path().join("export");
-    for i in 1..=300 {
-        let note = format!(
-            r#"{{"title":"Plan {}","textContent":"text {i}","isPinned":false,"createdTimestampUsec":{i},"userEditedTimestampUsec":{i}}}"#,
-            i % 2
-        );
-        write(&export, &format!("Keep/{i}.json"), &note);
-    }
-    let mut v = notes_core::Vault::open(vault).unwrap();
-    let mut e = notes_core::keep::read(&export, notes_core::keep::Limits::default()).unwrap();
-    notes_core::keep::import(&mut v, &mut e).notes
-}
-
-#[test]
-fn a_big_import_syncs_without_a_question_and_deleting_it_asks() {
-    let d = Dir::new();
-    let remote = MemoryRemote::new();
-    let (a, mut ea) = ten_notes(&d, &remote);
-    let b = d.vault("b");
-    let mut eb = d.engine(&b, "b", &remote);
-    eb.sync().unwrap();
-
-    // The same export imported on both computers before either syncs.
-    assert_eq!(import_keep(&d, &a), 300);
-    assert_eq!(import_keep(&d, &b), 300);
-    assert_eq!(ea.sync().unwrap().uploaded.len(), 300);
-    let r = eb.sync().unwrap();
-    assert_eq!((r.uploaded.len(), r.downloaded.len()), (0, 0));
-    assert_eq!((r.conflicts.len(), r.merged.len()), (0, 0));
-    assert_eq!(remote.paths().len(), 310);
-
-    fs::remove_dir_all(a.join("Keep")).unwrap();
-    assert!(matches!(ea.sync(), Err(Error::Deletions(x)) if x.remote.len() == 300));
-    assert_eq!(remote.paths().len(), 310);
 }

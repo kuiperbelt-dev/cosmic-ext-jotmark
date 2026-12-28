@@ -2,7 +2,6 @@
 //! it, and each action's Undo.
 
 use std::borrow::Cow;
-use std::time::Duration;
 
 use cosmic::app::Task;
 use cosmic::cosmic_config::CosmicConfigEntry;
@@ -14,6 +13,7 @@ use cosmic::widget::toaster::Toast;
 use notes_core::folders::{FolderError, folder_name, is_within, moved};
 use notes_core::{DeletedFolder, Rename, folder_of};
 
+use super::extras::Slow;
 use super::{App, Message, Nav, Pane, focus_dialog, log};
 use crate::fl;
 
@@ -71,6 +71,8 @@ pub enum FolderMsg {
     UndoDelete(u64),
     Menu(MenuTarget),
     CloseMenu,
+    /// The note at this path is dragged from its row.
+    Dragged(String),
     /// Where the right button went down.
     Pointer(Point),
     DragOver(Option<String>),
@@ -133,7 +135,7 @@ impl App {
             return Vec::new();
         };
         let words: Vec<String> = m.query.split_whitespace().map(str::to_lowercase).collect();
-        let main = fl!("folder-main");
+        let main = fl!("all-notes");
         std::iter::once(String::new())
             .chain(self.vault.folder_tree().into_iter().map(|r| r.rel))
             .filter(|to| match &m.what {
@@ -177,7 +179,7 @@ impl App {
                 return self.confirm_move();
             }
             FolderMsg::Confirm => return self.confirm_move(),
-            FolderMsg::Cancel => return self.close_move(),
+            FolderMsg::Cancel => self.x.moving = None,
             FolderMsg::UndoMove(n) => return self.undo_move(n),
             FolderMsg::UndoDelete(n) => return self.undo_delete_folder(n),
             FolderMsg::Menu(target) => {
@@ -188,10 +190,12 @@ impl App {
             }
             FolderMsg::CloseMenu => self.x.menu = None,
             FolderMsg::Pointer(at) => self.x.pointer = at,
+            FolderMsg::Dragged(rel) => self.begin(Slow::Drag, &rel),
             FolderMsg::DragOver(over) => self.x.drag_over = over,
             FolderMsg::Drop(into, note) => {
                 self.x.drag_over = None;
                 if let Some(NoteDrag(rel)) = note {
+                    let rel = self.end(Slow::Drag, &rel);
                     return self.move_to(MoveWhat::Note(rel), &into);
                 }
             }
@@ -272,13 +276,13 @@ impl App {
     }
 
     fn toast_failed(&mut self, said: String) -> Task<Message> {
-        self.toasts.push(Toast::new(said)).map(cosmic::Action::App)
+        self.timed_toast(Toast::new(said))
     }
 
-    fn ask_move(&mut self, what: MoveWhat) -> Task<Message> {
-        self.save_now();
+    fn ask_move(&mut self, mut what: MoveWhat) -> Task<Message> {
+        self.save_to_move(&mut what, false);
         self.popup = None;
-        self.core.set_show_context(false);
+        self.x.drawer = None;
         self.x.moving = Some(Moving {
             what,
             query: String::new(),
@@ -287,9 +291,18 @@ impl App {
         focus_dialog()
     }
 
-    pub(super) fn close_move(&mut self) -> Task<Message> {
-        self.x.moving = None;
-        self.focus_editor()
+    /// Saves before a move, and with `left` names the file of a new note. Either can give the note that moves its name.
+    fn save_to_move(&mut self, what: &mut MoveWhat, left: bool) {
+        if let MoveWhat::Note(rel) = what {
+            self.begin(Slow::Move, rel);
+        }
+        self.save_now();
+        if left {
+            self.name_left();
+        }
+        if let MoveWhat::Note(rel) = what {
+            *rel = self.end(Slow::Move, rel);
+        }
     }
 
     fn step_destination(&mut self, down: bool) -> Task<Message> {
@@ -319,15 +332,20 @@ impl App {
             return Task::none();
         };
         let what = m.what.clone();
-        let close = self.close_move();
-        Task::batch([close, self.move_to(what, &into)])
+        self.x.moving = None;
+        self.move_to(what, &into)
     }
 
-    fn move_to(&mut self, what: MoveWhat, into: &str) -> Task<Message> {
-        self.save_now();
+    fn move_to(&mut self, mut what: MoveWhat, into: &str) -> Task<Message> {
+        // Undo finds the note under the name it is moved with.
+        self.save_to_move(&mut what, true);
         match what {
             MoveWhat::Note(rel) => {
-                if self.vault.note(&rel).is_none() || folder_of(&rel) == into {
+                if self.vault.note(&rel).is_none() {
+                    log("a note to move is gone");
+                    return self.toast_failed(fl!("move-failed"));
+                }
+                if folder_of(&rel) == into {
                     return Task::none();
                 }
                 match self.vault.move_note(&rel, into) {
@@ -364,14 +382,13 @@ impl App {
     /// Brings the list, the open note and the settings in line with a file or folder that moved.
     fn follow(&mut self, done: &Rename, folder: bool) {
         let (from, to) = (&done.old, &done.new);
+        let place = self.place_of_open();
         if let Nav::Folder(f) = &self.nav
             && folder
         {
             self.nav = Nav::Folder(moved(f, from, to));
         }
-        if let Some(o) = self.open.as_mut() {
-            o.rel = moved(&o.rel, from, to);
-        }
+        self.desk.moved(from, to);
         // A note whose own links were rewritten is read again.
         if let Some(rel) = self.open_rel().map(str::to_string)
             && done.edits.iter().any(|e| moved(&e.rel, from, to) == rel)
@@ -387,7 +404,7 @@ impl App {
         }
         self.load_images();
         self.refresh_list();
-        self.select_first_if_none_visible();
+        self.select_near(place);
     }
 
     fn set_quick_folder(&mut self, folder: String) {
@@ -410,15 +427,16 @@ impl App {
         let n = self.x.undo_seq;
         self.x.moves.push((n, done, folder));
         let undo = Message::Folder(FolderMsg::UndoMove(n));
-        Task::batch([self.offer_undo(said, undo), self.schedule_sync()])
+        Task::batch([self.offer_last(said, undo), self.schedule_sync()])
     }
 
     fn undo_move(&mut self, n: u64) -> Task<Message> {
+        // Saving can name the file, which the move then follows.
+        self.save_now();
         let Some(i) = self.x.moves.iter().position(|(seq, ..)| *seq == n) else {
             return Task::none();
         };
         let (_, done, folder) = self.x.moves.remove(i);
-        self.save_now();
         match self.vault.undo_rename(&done) {
             Ok(skipped) => {
                 log(&format!("move undone, {skipped} notes left as they were"));
@@ -450,9 +468,16 @@ impl App {
     }
 
     fn delete_folder(&mut self, rel: &str) -> Task<Message> {
-        self.save_now();
+        self.save_all();
+        self.name_left();
         self.drop_blank_untitled();
         self.x.folder_edit = None;
+        // A note that waits could not be written into a folder that is gone on purpose.
+        if self.desk.unsaved().any(|o| is_within(&o.rel, rel))
+            && let Some(line) = self.not_saved_line()
+        {
+            return self.toast_failed(line);
+        }
         let gone: DeletedFolder = match self.vault.delete_folder(rel) {
             Ok(g) => g,
             Err(_) => {
@@ -466,7 +491,7 @@ impl App {
         log(&format!("a folder with {} notes deleted", gone.notes.len()));
         self.popup = None;
         if self.open_rel().is_some_and(|r| is_within(r, rel)) {
-            self.open = None;
+            self.desk.take();
             self.pane = Pane::List;
         }
         if matches!(&self.nav, Nav::Folder(f) if is_within(f, rel)) {
@@ -482,19 +507,8 @@ impl App {
         self.x.undo_seq += 1;
         let n = self.x.undo_seq;
         self.x.deleted_folders.push((n, gone));
-        let toast = self
-            .toasts
-            .push(
-                Toast::new(fl!("folder-deleted"))
-                    .action(fl!("undo"), move |toast| {
-                        Message::ToastUndo(
-                            toast,
-                            Box::new(Message::Folder(FolderMsg::UndoDelete(n))),
-                        )
-                    })
-                    .duration(Duration::from_secs(8)),
-            )
-            .map(cosmic::Action::App);
+        let undo = Message::Folder(FolderMsg::UndoDelete(n));
+        let toast = self.offer_last(fl!("folder-deleted"), undo);
         Task::batch([toast, self.schedule_sync()])
     }
 

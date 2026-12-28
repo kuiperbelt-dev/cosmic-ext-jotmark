@@ -33,7 +33,7 @@ It's for Pop!_OS, Ubuntu 24.04 or newer, and Debian 13, on 64-bit Intel and AMD 
 
 ## First steps
 
-Press Ctrl+N and type. The note saves itself, and is named after its first heading. The first time, Jotmark also offers Super+Alt+N for Quick Note, a small window for writing something down from anywhere.
+Press Ctrl+N and type. The note saves itself, and is named after its first line. The first time, Jotmark also offers Super+Alt+N for Quick Note, a small window for writing something down from anywhere.
 
 To sync with Nextcloud, make an app password there under **Personal settings > Security**. Then open Jotmark's settings and enter the address (like `cloud.example.org`), your user name and that password. The manual has [every step](docs/MANUAL.md#syncing), and [the way from Google Keep](docs/MANUAL.md#importing-from-google-keep).
 
@@ -48,7 +48,7 @@ To sync with Nextcloud, make an app password there under **Personal settings > S
 
 ## Known limits
 
-- You tick boxes in the finished view, but type in the Markdown view.
+- A table shows its Markdown while you are in it.
 - One server account, for one notes folder. It syncs while the Jotmark window is open.
 - Google Keep is imported from an export, not synced.
 - If you restore the synced folder from a backup, read [this part of the manual](docs/MANUAL.md#restoring-from-a-backup) first.
@@ -61,9 +61,9 @@ Jotmark doesn't collect anything. It connects to the server you add and nowhere 
 
 | Where | What |
 |---|---|
-| `~/Notes`, or the folder you chose | Your notes |
-| `~/.config/cosmic/io.github.prestonbrown.cosmic_ext_jotmark/` | Settings |
-| `~/.local/share/io.github.prestonbrown.cosmic_ext_jotmark/sync/` | What was synced last |
+| `Notes` in your Documents folder, or the folder you chose | Your notes. If yours are in `~/Notes`, they stay there |
+| `~/.config/cosmic/dev.kuiperbelt.Jotmark/` | Settings |
+| `~/.local/share/dev.kuiperbelt.Jotmark/sync/` | What was synced last |
 | `~/.local/state/cosmic-ext-jotmark/` | Text that isn't saved in a note yet |
 
 The sync password is in your keyring. If you set up Super+Alt+N, run `cosmic-ext-jotmark keys remove` before you remove the package.
@@ -86,7 +86,7 @@ There is also a Flatpak manifest:
 
 ```sh
 flatpak-builder --user --install --force-clean --install-deps-from=flathub \
-  target/flatpak flatpak/io.github.prestonbrown.cosmic_ext_jotmark.yml
+  target/flatpak flatpak/dev.kuiperbelt.Jotmark.yml
 ```
 
 After a change to `Cargo.lock`, make a new `flatpak/cargo-sources.json` with [flatpak-cargo-generator](https://github.com/flatpak/flatpak-builder-tools/tree/master/cargo).

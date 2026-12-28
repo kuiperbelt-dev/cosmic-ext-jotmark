@@ -1,3 +1,12 @@
+cosmic-ext-jotmark (0.1.2) unstable; urgency=medium
+
+  * Notes look finished while you write. The earlier editor is a setting.
+  * Settings, keyboard shortcuts and About open beside the notes.
+  * New sidebar, narrow search, check marks in menus.
+  * About has a link to send feedback.
+
+ -- Preston Brown <7024735+prestonbrown@users.noreply.github.com>  Mon, 28 Dec 2026 10:00:00 -0500
+
 cosmic-ext-jotmark (0.1.1) unstable; urgency=medium
 
   * Connect to Nextcloud by its address, user name and an app password.

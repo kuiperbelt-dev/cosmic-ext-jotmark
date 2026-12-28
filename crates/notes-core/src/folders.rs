@@ -172,10 +172,10 @@ impl Vault {
 
     /// What a `[[target]]` or picture path written in the note `from` leads to: a note or another file.
     fn leads_to(&self, target: &str, from: &str) -> Option<String> {
-        self.resolve_link(target, from).or_else(|| {
-            let path = self.find_attachment(from, target)?;
-            self.rel_of(&path)
-        })
+        let file = || self.rel_of(&self.find_attachment(from, target)?);
+        self.resolve_name(target, from)
+            .or_else(file)
+            .or_else(|| self.resolve_link(target, from))
     }
 
     /// Moves the file or folder `from` to the free path `to`, with everything the vault knows about it.
@@ -255,11 +255,15 @@ impl Vault {
                 });
             }
         }
-        for e in &done.edits {
-            write_atomic(&self.abs(&e.rel), &e.after)?;
-            self.base.set(&e.rel, &e.after);
-            self.index_file(&e.rel);
-        }
+        // The move is made: a link that cannot be rewritten stays as it was, and the move is still reported.
+        done.edits.retain(|e| {
+            let written = write_atomic(&self.abs(&e.rel), &e.after).is_ok();
+            if written {
+                self.base.set(&e.rel, &e.after);
+                self.index_file(&e.rel);
+            }
+            written
+        });
         Ok(done)
     }
 
@@ -302,7 +306,7 @@ impl Vault {
             match trash::untrash_file(&self.root, name, rel) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    self.restore(name, folder_of(rel))?;
+                    self.restore(name, folder_of(rel), rel.rsplit('/').next().unwrap_or(rel))?;
                     trash::forget(&self.root, name);
                 }
                 Err(e) => return Err(e),

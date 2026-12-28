@@ -1,0 +1,10 @@
+# The app under its ID up to version 0.1.1, for what still names it: a pin in the dock.
+# No MimeType and no StartupWMClass: this entry offers itself nowhere. Goes away with version 0.3.0.
+[Desktop Entry]
+Type=Application
+Name=Jotmark
+Exec=cosmic-ext-jotmark
+Icon=dev.kuiperbelt.Jotmark
+Terminal=false
+NoDisplay=true
+StartupNotify=true

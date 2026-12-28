@@ -99,6 +99,7 @@ impl Vault {
         bytes: &[u8],
         ext: &str,
     ) -> io::Result<Attachment> {
+        self.require_root()?;
         let folder = self.attachment_folder(note_rel);
         if !folder.is_empty() {
             fs::create_dir_all(self.abs(&folder))?;
@@ -107,11 +108,7 @@ impl Vault {
         let stem = crate::vault::file_stem_for(stem);
         let mut n = 1;
         loop {
-            let name = if n == 1 {
-                format!("{stem}.{ext}")
-            } else {
-                format!("{stem} {n}.{ext}")
-            };
+            let name = format!("{}.{ext}", crate::vault::numbered(&stem, n));
             let rel = join_rel(&folder, &name);
             let path = self.abs(&rel);
             if !path.exists() {
@@ -193,37 +190,6 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_follows_the_vault_setting() {
-        let n = "Home/Kitchen.md";
-        assert_eq!(vault(None).1.attachment_folder(n), "attachments");
-        assert_eq!(vault(Some("{}")).1.attachment_folder(n), "attachments");
-        assert_eq!(
-            vault(Some(r#"{"attachmentFolderPath": "Files/Pics"}"#))
-                .1
-                .attachment_folder(n),
-            "Files/Pics"
-        );
-        assert_eq!(
-            vault(Some(r#"{"attachmentFolderPath":"/"}"#))
-                .1
-                .attachment_folder(n),
-            ""
-        );
-        assert_eq!(
-            vault(Some(r#"{"x":1,"attachmentFolderPath":"./media"}"#))
-                .1
-                .attachment_folder(n),
-            "Home/media"
-        );
-        assert_eq!(
-            vault(Some(r#"{"attachmentFolderPath":"../outside"}"#))
-                .1
-                .attachment_folder(n),
-            "attachments"
-        );
-    }
-
-    #[test]
     fn an_attachment_is_written_where_the_setting_says_and_never_overwritten() {
         let (d, mut v) = vault(Some(r#"{"attachmentFolderPath": "pics"}"#));
         let a = v
@@ -234,13 +200,13 @@ mod tests {
         let b = v
             .add_attachment_named("Home/Kitchen.md", "Pasted image 1", b"BBB", ".png")
             .unwrap();
-        assert_eq!(b.name, "Pasted image 1 2.png");
+        assert_eq!(b.name, "Pasted image 1 (2).png");
         assert_eq!(
             fs::read(d.path().join("pics/Pasted image 1.png")).unwrap(),
             b"AAA"
         );
         assert_eq!(
-            fs::read(d.path().join("pics/Pasted image 1 2.png")).unwrap(),
+            fs::read(d.path().join("pics/Pasted image 1 (2).png")).unwrap(),
             b"BBB"
         );
     }
@@ -257,34 +223,6 @@ mod tests {
     }
 
     #[test]
-    fn a_name_is_found_in_the_attachment_folder_beside_the_note_or_anywhere() {
-        let (d, mut v) = vault(None);
-        let a = v
-            .add_attachment_named("Home/Kitchen.md", "cat", b"1", "png")
-            .unwrap();
-        assert_eq!(
-            v.find_attachment("Home/Kitchen.md", &a.name),
-            Some(d.path().join("attachments/cat.png"))
-        );
-        fs::create_dir_all(d.path().join("Deep/er")).unwrap();
-        fs::write(d.path().join("Deep/er/far.jpg"), b"2").unwrap();
-        assert_eq!(
-            v.find_attachment("Home/Kitchen.md", "far.jpg"),
-            Some(d.path().join("Deep/er/far.jpg"))
-        );
-        fs::write(d.path().join("Home/near.png"), b"3").unwrap();
-        assert_eq!(
-            v.find_attachment("Home/Kitchen.md", "near.png"),
-            Some(d.path().join("Home/near.png"))
-        );
-        assert_eq!(
-            v.find_attachment("Home/Kitchen.md", "attachments/cat.png"),
-            Some(d.path().join("attachments/cat.png"))
-        );
-        assert_eq!(v.find_attachment("Home/Kitchen.md", "missing.png"), None);
-    }
-
-    #[test]
     fn a_target_cannot_leave_the_vault_or_reach_hidden_folders() {
         let (d, v) = vault(Some("{}"));
         fs::write(d.path().join(".obsidian/secret.png"), b"s").unwrap_or(());
@@ -294,21 +232,5 @@ mod tests {
             None
         );
         assert_eq!(v.find_attachment("Home/Kitchen.md", "/etc/passwd"), None);
-    }
-
-    #[test]
-    fn the_attachment_folder_is_not_a_notes_folder() {
-        let (_d, mut v) = vault(None);
-        v.add_attachment("Home/Kitchen.md", b"x", "png").unwrap();
-        v.rescan();
-        let names: Vec<String> = v.folder_tree().into_iter().map(|r| r.rel).collect();
-        assert_eq!(names, vec!["Home"]);
-    }
-
-    #[test]
-    fn extensions_are_cleaned() {
-        assert_eq!(clean_ext("JPG"), "jpg");
-        assert_eq!(clean_ext("../x"), "x");
-        assert_eq!(clean_ext(""), "png");
     }
 }

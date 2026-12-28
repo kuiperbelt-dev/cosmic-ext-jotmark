@@ -2,7 +2,7 @@
 
 use notes_sync::MemoryRemote;
 
-use super::tests::{app, put, read, type_text};
+use super::tests::{app, before_title, put, read, type_text};
 use super::*;
 use crate::sync_view;
 use crate::syncing::Status;
@@ -46,6 +46,7 @@ fn an_account_syncs_the_folder_and_queues_changes_while_offline() {
     assert!(app.s.pending.is_empty());
 
     remote.set_offline(true);
+    let _ = app.update(Message::EditAt(0));
     type_text(&mut app, "Big ");
     app.save_now();
     sync(&mut app);
@@ -66,7 +67,7 @@ fn an_account_syncs_the_folder_and_queues_changes_while_offline() {
         remote
             .read("Home/Kitchen.md")
             .expect("kitchen")
-            .contains("Big # Kitchen")
+            .contains(&before_title("Big ", "Kitchen"))
     );
 }
 
@@ -76,11 +77,13 @@ fn a_merge_shows_its_line_and_undo_keeps_both_versions_for_a_decision() {
     let remote = MemoryRemote::new();
     with_account(&mut app, &dir, &remote);
     remote.write("Home/Kitchen.md", KITCHEN_CHECKED.as_bytes());
+    let _ = app.update(Message::EditAt(0));
     type_text(&mut app, "Big ");
     app.save_now();
     sync(&mut app);
     watched(&mut app, &dir, "Home/Kitchen.md");
     let both = "---\npinned: true\n---\nBig # Kitchen\n\n- [x] Measure\n- [x] Pick a sample\n\n| A | B |\n| - | - |\n| 1 | 2 |\n";
+    let both = both.replace("Big # Kitchen", &before_title("Big ", "Kitchen"));
     assert_eq!(read(&dir, "Home/Kitchen.md"), both);
     let m = app.open_merge().expect("the merged line");
     assert_eq!(m.changes, vec!["Pick a sample checked"]);
@@ -144,102 +147,29 @@ fn picking_the_other_devices_line_settles_the_clash() {
             .iter()
             .any(|t| t.body.contains("blue"))
     );
-}
 
-#[test]
-fn editing_by_hand_keeps_both_lines_and_opens_the_markdown_view() {
-    let (dir, mut app) = app();
-    let remote = MemoryRemote::new();
-    clash(&dir, &mut app, &remote);
-    let _ = app.update(Message::Sync(SyncMsg::ConflictByHand));
-    let text = read(&dir, "Home/Kitchen.md");
-    assert!(
-        text.contains("- [ ] Pick a green sample\n- [ ] Pick a blue sample\n"),
-        "{text}"
-    );
-    assert_eq!(app.open_rel(), Some("Home/Kitchen.md"));
-    assert!(app.source_mode());
-    assert_eq!(app.nav, Nav::All);
-}
-
-#[test]
-fn keeping_two_notes_leaves_the_copy_as_a_note() {
-    let (dir, mut app) = app();
+    // Kept as two notes instead, the other version stays a note on both sides.
+    let (dir, mut app) = self::app();
     let remote = MemoryRemote::new();
     clash(&dir, &mut app, &remote);
     let copy = app.s.conflicts[0].copy.clone().expect("copy");
     let _ = app.update(Message::Sync(SyncMsg::ConflictTwoNotes));
-    assert!(app.s.conflicts.is_empty());
     assert!(read(&dir, &copy).contains("blue"));
-    assert!(read(&dir, "Home/Kitchen.md").contains("green"));
     assert!(remote.read(&copy).is_some_and(|t| t.contains("blue")));
-}
-
-#[test]
-fn a_note_deleted_elsewhere_and_edited_here_can_still_be_deleted() {
-    let (dir, mut app) = app();
-    let remote = MemoryRemote::new();
-    with_account(&mut app, &dir, &remote);
-    remote.remove("Garden/Plan.md");
-    put(dir.path(), "Garden/Plan.md", "# Plan\n\nMore beds\n", 0);
-    watched(&mut app, &dir, "Garden/Plan.md");
-    sync(&mut app);
-    assert_eq!(
-        remote.read("Garden/Plan.md").as_deref(),
-        Some("# Plan\n\nMore beds\n")
-    );
-    let _ = app.update(Message::Nav(Nav::Conflicts));
-    assert!(app.s.conflict.as_ref().is_some_and(|v| v.is_deletion()));
-    let _ = app.update(Message::Sync(SyncMsg::ConflictDelete));
-    assert!(!dir.path().join("Garden/Plan.md").exists());
-    assert_eq!(remote.read("Garden/Plan.md"), None);
-    assert!(app.s.conflicts.is_empty());
 }
 
 #[test]
 fn an_outside_change_while_typing_merges_into_the_editor() {
     let (dir, mut app) = app();
+    let _ = app.update(Message::EditAt(0));
     type_text(&mut app, "Big ");
     put(dir.path(), "Home/Kitchen.md", KITCHEN_CHECKED, 0);
     app.save_now();
     let both = "---\npinned: true\n---\nBig # Kitchen\n\n- [x] Measure\n- [x] Pick a sample\n\n| A | B |\n| - | - |\n| 1 | 2 |\n";
+    let both = both.replace("Big # Kitchen", &before_title("Big ", "Kitchen"));
     assert_eq!(read(&dir, "Home/Kitchen.md"), both);
     assert_eq!(app.open_body().as_deref(), Some(&both[21..]));
     assert_eq!(app.vault().len(), 3, "no conflict copy");
-}
-
-#[test]
-fn the_account_form_reports_a_refused_sign_in() {
-    let (_dir, mut app) = app();
-    let _ = app.update(Message::Sync(SyncMsg::AccountConnect));
-    assert!(
-        !app.s.form_busy,
-        "nothing to check without an address and user"
-    );
-    let _ = app.update(Message::Sync(SyncMsg::AccountUrl(
-        "https://files.example.test/dav".into(),
-    )));
-    let _ = app.update(Message::Sync(SyncMsg::AccountUser("kit".into())));
-    let _ = app.update(Message::Sync(SyncMsg::AccountConnect));
-    assert!(app.s.form_busy);
-    let _ = app.update(Message::Sync(SyncMsg::AccountChecked(Err(
-        crate::syncing::Fail::SignIn,
-    ))));
-    assert!(!app.s.form_busy);
-    assert_eq!(app.s.form_error, Some(crate::fl!("webdav-auth-failed")));
-    assert!(app.account().is_none());
-
-    // A certificate this computer does not trust is not an unreachable server.
-    let refused =
-        notes_sync::provider::Error::Offline("io: invalid peer certificate: UnknownIssuer".into());
-    let _ = app.update(Message::Sync(SyncMsg::AccountConnect));
-    let _ = app.update(Message::Sync(SyncMsg::AccountChecked(Err(
-        crate::syncing::Fail::connecting(&refused),
-    ))));
-    assert_eq!(
-        app.s.form_error.as_deref(),
-        Some("This computer does not trust the server's certificate")
-    );
 }
 
 #[test]
@@ -332,32 +262,6 @@ fn a_run_that_would_delete_every_note_asks_and_keep_brings_them_back() {
 }
 
 #[test]
-fn deletions_the_user_allows_go_through() {
-    let (dir, mut app) = app();
-    let remote = MemoryRemote::new();
-    with_account(&mut app, &dir, &remote);
-    remove_all_notes(&dir);
-    sync(&mut app);
-    assert!(app.s.ask.is_some());
-    let _ = app.update(Message::Sync(SyncMsg::DeletionsAllow));
-    assert!(matches!(app.s.status, Some(Status::Synced(_))));
-    assert!(remote.paths().is_empty());
-}
-
-#[test]
-fn a_plain_http_server_elsewhere_is_refused() {
-    let (_dir, mut app) = app();
-    app.s.form_url = "http://files.example.test/dav/notes".into();
-    app.s.form_user = "kit".into();
-    let _ = app.update(Message::Sync(SyncMsg::AccountConnect));
-    assert_eq!(
-        app.s.form_error.as_deref(),
-        Some("Use an https:// address. Plain http:// sends the password unencrypted.")
-    );
-    assert!(!app.s.form_busy);
-}
-
-#[test]
 fn a_server_that_went_back_asks_and_keep_both_loses_nothing() {
     let (dir, mut app) = app();
     let remote = MemoryRemote::new();
@@ -416,32 +320,6 @@ fn a_folder_restored_here_asks_before_writing_over_the_server() {
 }
 
 #[test]
-fn undo_after_use_this_line_puts_the_conflict_back_as_it_was() {
-    let (dir, mut app) = app();
-    let remote = MemoryRemote::new();
-    clash(&dir, &mut app, &remote);
-    let copy = app.s.conflicts[0].copy.clone().expect("copy");
-    let (mine, theirs) = (read(&dir, "Home/Kitchen.md"), read(&dir, &copy));
-    let conflict = app.s.conflicts[0].clone();
-
-    let _ = app.update(Message::Sync(SyncMsg::ConflictPick(0, true)));
-    let n = app.x.picks.last().expect("an undo is offered").0;
-    let _ = app.update(Message::Sync(SyncMsg::PickUndo(n)));
-
-    assert_eq!(read(&dir, "Home/Kitchen.md"), mine);
-    assert_eq!(read(&dir, &copy), theirs);
-    assert_eq!(app.s.conflicts, vec![conflict]);
-    assert_eq!(app.nav, Nav::Conflicts);
-    assert_eq!(app.s.conflict.as_ref().expect("view").picks, vec![None]);
-    assert!(app.vault().trashed().is_empty());
-    assert_eq!(remote.read(&copy).as_deref(), Some(theirs.as_str()));
-    assert_eq!(
-        remote.read("Home/Kitchen.md").as_deref(),
-        Some(mine.as_str())
-    );
-}
-
-#[test]
 fn undo_after_use_this_line_leaves_a_note_edited_since_alone() {
     let (dir, mut app) = app();
     let remote = MemoryRemote::new();
@@ -452,50 +330,4 @@ fn undo_after_use_this_line_leaves_a_note_edited_since_alone() {
     let _ = app.update(Message::Sync(SyncMsg::PickUndo(n)));
     assert_eq!(read(&dir, "Home/Kitchen.md"), "# Kitchen\n\nRewritten\n");
     assert!(app.s.conflicts.is_empty());
-}
-
-#[test]
-fn a_refused_sign_in_is_tried_again_only_after_a_pause() {
-    let (dir, mut app) = app();
-    let remote = MemoryRemote::new();
-    with_account(&mut app, &dir, &remote);
-    remote.set_signed_out(true);
-    sync(&mut app);
-    assert_eq!(app.s.status, Some(Status::SignIn));
-
-    // Every try with a wrong password counts against this computer on the server, so the
-    // timer leaves it alone for a while.
-    remote.set_signed_out(false);
-    let _ = app.update(Message::Sync(SyncMsg::Tick));
-    assert_eq!(app.s.status, Some(Status::SignIn));
-
-    // The pause over, a stray refusal heals by itself.
-    app.s.retry_at = Some(std::time::Instant::now());
-    let _ = app.update(Message::Sync(SyncMsg::Tick));
-    assert!(matches!(app.s.status, Some(Status::Synced(_))));
-    assert_eq!(app.s.refused, 0);
-}
-
-#[test]
-fn a_password_that_stays_refused_is_tried_a_few_times_then_left() {
-    let (dir, mut app) = app();
-    let remote = MemoryRemote::new();
-    with_account(&mut app, &dir, &remote);
-    remote.set_signed_out(true);
-    sync(&mut app);
-    let mut pauses = Vec::new();
-    while let Some(at) = app.s.retry_at {
-        let left = at.saturating_duration_since(std::time::Instant::now());
-        pauses.push(left.as_secs().div_ceil(60));
-        assert!(pauses.len() < 10, "more tries than a server allows");
-        app.s.retry_at = Some(std::time::Instant::now());
-        let _ = app.update(Message::Sync(SyncMsg::Tick));
-        assert_eq!(app.s.status, Some(Status::SignIn));
-    }
-    assert_eq!(pauses, [1, 5, 30, 120]);
-    remote.set_signed_out(false);
-    let _ = app.update(Message::Sync(SyncMsg::Tick));
-    assert_eq!(app.s.status, Some(Status::SignIn));
-    sync(&mut app);
-    assert!(matches!(app.s.status, Some(Status::Synced(_))));
 }

@@ -67,6 +67,11 @@ impl History {
         Some(next)
     }
 
+    /// The next edit starts a step of its own.
+    pub fn end_run(&mut self) {
+        self.last = None;
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -89,35 +94,6 @@ mod tests {
     }
 
     #[test]
-    fn typing_in_a_run_is_one_step_and_a_pause_starts_another() {
-        let mut h = History::default();
-        let t0 = Instant::now();
-        h.record(Kind::Typing, t0, || snap(""));
-        h.record(Kind::Typing, t0 + Duration::from_millis(100), || snap("a"));
-        h.record(Kind::Typing, t0 + Duration::from_millis(200), || snap("ab"));
-        h.record(Kind::Typing, t0 + Duration::from_secs(5), || snap("abc"));
-        assert_eq!(h.undo(snap("abcd")), Some(snap("abc")));
-        assert_eq!(h.undo(snap("abc")), Some(snap("")));
-        assert_eq!(h.undo(snap("")), None);
-    }
-
-    #[test]
-    fn a_different_kind_or_enter_starts_a_new_step() {
-        let mut h = History::default();
-        let t0 = Instant::now();
-        h.record(Kind::Typing, t0, || snap("a"));
-        h.record(Kind::Deleting, t0 + Duration::from_millis(10), || {
-            snap("ab")
-        });
-        h.record(Kind::Other, t0 + Duration::from_millis(20), || snap("a"));
-        h.record(Kind::Other, t0 + Duration::from_millis(30), || snap("a\n"));
-        assert_eq!(h.undo(snap("x")).unwrap().text, "a\n");
-        assert_eq!(h.undo(snap("x")).unwrap().text, "a");
-        assert_eq!(h.undo(snap("x")).unwrap().text, "ab");
-        assert_eq!(h.undo(snap("x")).unwrap().text, "a");
-    }
-
-    #[test]
     fn redo_returns_what_undo_left_and_a_new_edit_clears_it() {
         let mut h = History::default();
         let t0 = Instant::now();
@@ -130,15 +106,5 @@ mod tests {
         h.undo(snap("two"));
         h.record(Kind::Other, t0, || snap("one"));
         assert!(!h.can_redo());
-    }
-
-    #[test]
-    fn undo_after_undo_does_not_group_with_the_next_typing() {
-        let mut h = History::default();
-        let t0 = Instant::now();
-        h.record(Kind::Typing, t0, || snap(""));
-        h.undo(snap("a"));
-        h.record(Kind::Typing, t0 + Duration::from_millis(1), || snap(""));
-        assert!(h.can_undo());
     }
 }

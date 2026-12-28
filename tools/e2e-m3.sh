@@ -31,8 +31,12 @@ open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(
 PY
 
 # 1. Rename: the link in the Kitchen note follows, and the Undo click takes it back
-click 715 236
+click $(by_editor "715 236" "740 285")
 sleep 1
+if [ "${NEW_EDITOR:-1}" = 1 ]; then
+    click ${BUBBLE:-740 320}
+    sleep 1
+fi
 keys F2
 sleep 0.8
 shot "$OUTD/rename-dialog.png"
@@ -52,9 +56,7 @@ check "Undo brought the old name back" test -f "$C"
 check "Undo put the heading back" test "$(head -1 "$C")" = "# Contractor quotes"
 check "Undo put the link back" grep -q 'are in \[\[Contractor quotes\]\]\.' "$K"
 
-# 2. A picture chosen through the portal chooser, then one pasted from the clipboard
-click 380 400
-sleep 1
+# 2. A picture chosen through the portal chooser, then one pasted from the clipboard; the note is still open
 vdesk choose "$PNG"
 click 655 76
 check "the chosen picture is copied into the vault" wait_for "$WORK/app.log" "1 pictures added" 15
@@ -73,16 +75,16 @@ shot "$OUTD/images.png"
 click 787 76
 sleep 1
 check "Delete moved it to the trash" test -f "$VAULT/.trash/Contractor quotes.md"
-click 115 627
+click 115 523
 sleep 1
 shot "$OUTD/trash.png"
-click 603 76
+click 610 76
 sleep 1.5
 check "Restore put it back in its folder" test -f "$C"
 check "the trash is empty again" not test -e "$VAULT/.trash/Contractor quotes.md"
 click 787 76
 sleep 1
-click 115 627
+click 115 523
 sleep 1
 click 290 165
 sleep 0.6
@@ -110,7 +112,7 @@ keys Return
 sleep 1.5
 check "the tag is in the frontmatter" grep -q '^tags: \[e2e-tag\]' "$K"
 shot "$OUTD/tags.png"
-click "${TAG_X:-628}" "${TAG_Y:-123}"
+click "${TAG_X:-628}" "${TAG_Y:-$(by_editor 123 163)}"
 sleep 1.5
 check "the chip's x removed the tag" not grep -q 'e2e-tag' "$K"
 shot "$OUTD/tag-removed.png"
@@ -122,7 +124,7 @@ check "Undo on the toast put the tag back" grep -q '^tags: \[e2e-tag\]' "$K"
 click 130 24
 sleep 0.8
 shot "$OUTD/menu.png"
-click 150 ${E2E_MENU_ITEM_Y:-273}
+click 150 ${E2E_MENU_ITEM_Y:-$(by_editor 273 411)}
 sleep 1
 sleep 1.5
 check "the menu entry (Pin note) ran" not grep -q "^pinned: true" "$K"

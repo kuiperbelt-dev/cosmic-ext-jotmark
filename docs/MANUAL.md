@@ -25,13 +25,15 @@ Folders and tags are on the left, the note list is in the middle and the open no
 
 Times are shown on the 12 or 24-hour clock set for the COSMIC time applet, or your region's without one.
 
-Notes are kept in `~/Notes` unless you pick another folder in Settings (Ctrl+,). Any folder of Markdown files works, including an Obsidian vault. Folders on disk are the folders in the app. See [Folders](#folders).
+Notes are kept in `Documents/Notes` unless you pick another folder in Settings (Ctrl+,). Any folder of Markdown files works, including an Obsidian vault. Folders on disk are the folders in the app. See [Folders](#folders).
 
 ## Writing
 
 Press Ctrl+N and type. The note saves a second after you stop. A new note is named after its first heading (a line starting with `# `).
 
-A note opens in the rich view. Click the text, or press Enter in the list, to edit its Markdown. Ctrl+Shift+M switches between the two.
+A note looks finished while you write: there are no Markdown signs. Click in the text, or press Enter in the list, and write. The buttons above the note and the Format menu make text bold, or a line a heading or a list. Markdown that you type works too: `**bold**`, `# ` for a heading, `- ` for a list; one undo right after gives back the signs. Tables show their Markdown while you are in them.
+
+Ctrl+Shift+M shows the exact text of the note (**View > Markdown**), and brings you back. To go back to the earlier editor, turn off **New editor** in Settings.
 
 - **Checklists:** Ctrl+Shift+L makes a line a checklist item. Ctrl+Enter ticks it. Enter starts the next item.
 - **Links:** type `[[` or press Ctrl+K and pick a note. Clicking a link opens that note.
@@ -42,7 +44,7 @@ If another program changes the open note, the app shows the new text. If you wer
 
 ## Organizing
 
-Pinned notes (Ctrl+D) stay at the top of the list. Ctrl+F searches the titles and text of all notes. F2 renames a note and updates the links to it.
+Pinned notes (Ctrl+D) stay at the top of the list. Ctrl+F (**Search…** in the Edit menu) searches the titles and text of all notes. F2 renames a note and updates the links to it.
 
 ### Folders
 
@@ -70,22 +72,24 @@ Open it with File > Quick Note, from the app's launcher entry, or with `cosmic-e
 
 To open it with Super+Alt+N, choose **Set up** on the line Jotmark shows the first time, or in Settings under Quick Note. If something else already uses that key, Jotmark leaves it alone. **Remove** in Settings puts the key back as it was.
 
-The Flatpak cannot set up the key itself. Add a custom shortcut in COSMIC Settings, under Keyboard, with the command `flatpak run io.github.prestonbrown.cosmic_ext_jotmark quick-note`.
+The Flatpak cannot set up the key itself. Add a custom shortcut in COSMIC Settings, under Keyboard, with the command `flatpak run dev.kuiperbelt.Jotmark quick-note`.
 
 ## Importing from Google Keep
 
-1. Go to Google Takeout, choose only Keep, and download the export.
-2. If Google sends several `.zip` files, unpack them all into one folder. A note in one file can have its pictures in another.
-3. In Jotmark, choose File > Import from Google Keep…, then pick the `.zip` file or the folder you unpacked it to.
-4. Read the preview and press **Import**.
+1. In Jotmark, choose File > Import from Google Keep…, then press **Open Google Takeout**. Only Keep is ticked there.
+2. Press **Next step**, then **Create export**. Download the file when Google's email arrives.
+3. If Google sends several `.zip` files, unpack them all into one folder. A note in one file can have its pictures in another. Jotmark says so when it sees more than one part, but a part you have not downloaded cannot be noticed, so check that you have them all.
+4. Back in Jotmark, a finished download in your download folder is offered as **Use the export from** its date. Press it, or pick the `.zip` file or the folder you unpacked it to. The Flatpak does not look in the download folder.
+5. Read the preview. Clear **Archived notes** to leave the archived ones out for now.
+6. Press **Import**.
 
 ![The import preview](images/keep-import.png)
 
-Notes go into a Keep folder, and archived ones into Keep archive. Titles, text, checklists, labels (as tags), pins, dates and pictures come across. Recordings are copied into the attachments folder and named in the note.
+Notes go into a Keep folder, and archived ones into Keep archive. Titles, text, checklists, labels (as tags), pins, dates and pictures come across. Recordings are copied into the attachments folder and named in the note. Bold, italic and crossed-out words stay so.
 
-Not carried over: note colors, sharing, text formatting and reminders. Notes in Keep's trash are left out. The report lists what was left out. A picture that is missing from the export does not come with a later import of the same note.
+Not carried over: note colors, sharing, underlining, headings and reminders. A few words stay plain where Markdown cannot mark them, such as italics inside a word. Notes in Keep's trash are left out. The report lists what was left out. A picture that is missing from the export does not come with a later import of the same note.
 
-You can import again after a new export. Only notes that are new are added. Notes you changed or moved here stay as you left them, so later edits made in Keep do not come across. A note you deleted stays deleted while it is in Recently deleted. Once it is gone from there, importing brings it back.
+You can import again, from the same export or a new one. Only notes that are not here yet are added, so archived notes you left out can be brought later. Notes you changed or moved here stay as you left them, so later edits made in Keep do not come across. A note you deleted stays deleted while it is in Recently deleted. Once it is gone from there, importing brings it back.
 
 ## Syncing
 
@@ -118,7 +122,7 @@ The app syncs a moment after you save, and every half minute, while its window i
 
 Changes to different lines of a note are combined on their own. The note then says it merged changes, with **Show** and **Undo**.
 
-When both sides changed the same line, the note is listed under **Conflicts**. A copy of the other version is kept beside it as a note named `(conflict …)`.
+When both sides changed the same line, the note is listed under **Conflicts**. A copy of the other version is kept beside it as a file named `(conflict …)`, which stays out of your note lists until you decide. Over the note itself, **Compare** takes you there.
 
 ![A conflict](images/conflict.png)
 
@@ -145,6 +149,8 @@ A note you delete is deleted on the other side at the next sync. If a sync would
 - A note you delete on a computer moves, on the server, into a hidden `.notes-trash` folder inside the synced folder. It stays there for 30 days. Restore it with your server's file manager. Some servers cannot move files; on those the file is deleted outright.
 
 ### An empty or missing folder
+
+A notes folder that was renamed, moved or is on a drive that is not connected is not made again. The window says **The notes folder is missing** until the folder is back or you choose another.
 
 If the notes folder is empty, for example because its drive is not connected, sync stops and asks. Connect the drive and press **Try again**, or press **Download notes** to fill the folder from the server.
 
@@ -175,15 +181,16 @@ The same list is in the app under View > Keyboard shortcuts….
 | Ctrl+Enter | Tick or untick an item |
 | Enter | Continue a list |
 | Ctrl+Shift+M | Markdown view |
-| F9 | Show or hide folders |
+| F9 | Show or hide the sidebar |
 | Ctrl+, | Settings |
 | Ctrl+? | Keyboard shortcuts |
 | Escape | Close what is in front, or go back |
 | Ctrl+Q | Quit |
 
-In the note list: Up and Down move, Enter edits, Delete deletes. While picking a link: Up, Down, then Enter or Tab. In Quick Note: Escape, Ctrl+W or Ctrl+Q saves and closes.
+In the note list: Up and Down move, Home, End, Page Up and Page Down jump, Enter edits, Delete deletes. While picking a link: Up, Down, then Enter or Tab. In Quick Note: Escape, Ctrl+W or Ctrl+Q saves and closes.
 
-Tab moves between buttons and fields.
+Tab moves between buttons and fields. In the text of a note, Tab indents the line and Shift+Tab
+outdents it; press Esc, then Tab, to leave the text.
 
 ## Command line
 
@@ -200,7 +207,7 @@ Tab moves between buttons and fields.
 
 **A note does not show up.** Only files ending in `.md` are notes, and names starting with a dot are skipped.
 
-**Sync says Sign-in refused.** The server no longer takes your app password, for example because you removed it on the server. Make a new one, press **Sign in…** (under the folders in the sidebar, or in Settings under Sync), and type it. Your notes are not copied again. If the user name or address was wrong, remove the account and connect again.
+**Sync says Signed out.** The server no longer takes your app password, for example because you removed it on the server. Make a new one, press **Sign in…** (at the bottom of the sidebar, or in Settings under Sync), and type it. Your notes are not copied again. If the user name or address was wrong, remove the account and connect again.
 
 **Sync says some files did not sync.** Settings lists each one with the reason, such as a full or locked server.
 
@@ -208,6 +215,6 @@ Tab moves between buttons and fields.
 
 **Super+Alt+N does nothing.** Run `cosmic-ext-jotmark keys status`.
 
-**The notes folder could not be opened.** Jotmark shows `~/Notes` instead. Connect the drive, or choose a folder in Settings.
+**The notes folder is missing.** Connect the drive, or choose a folder in Settings.
 
 **Uninstalling.** Run `cosmic-ext-jotmark keys remove` first. Your notes folder is not touched.

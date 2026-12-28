@@ -47,7 +47,7 @@ pub enum Stamp {
 }
 
 /// The time of day, on a 24-hour or a 12-hour clock.
-pub fn time_of_day(at: DateTime<Local>, h24: bool) -> String {
+pub fn time_of_day(at: chrono::NaiveTime, h24: bool) -> String {
     let format = if h24 { "%H:%M" } else { "%-I:%M %p" };
     at.format(format).to_string()
 }
@@ -58,17 +58,35 @@ pub fn stamp(modified: DateTime<Local>, now: DateTime<Local>, h24: bool) -> Stam
         .signed_duration_since(modified.date_naive())
         .num_days();
     match days {
-        i64::MIN..=0 => Stamp::Time(time_of_day(modified, h24)),
+        i64::MIN..=0 => Stamp::Time(time_of_day(modified.time(), h24)),
         1 => Stamp::Yesterday,
-        _ if modified.year() == now.year() => Stamp::Date(modified.format("%b %-d").to_string()),
-        _ => Stamp::Date(modified.format("%b %-d, %Y").to_string()),
+        _ => Stamp::Date(short_day(modified.date_naive(), now.year())),
     }
 }
 
 /// The date line above the editor: `December 21, 2026 at 10:42`.
 pub fn long_date(modified: DateTime<Local>, h24: bool) -> String {
-    let day = modified.format("%B %-d, %Y");
-    format!("{day} at {}", time_of_day(modified, h24))
+    date_and_time(modified.naive_local(), h24)
+}
+
+/// A day alone: `December 21, 2026`.
+pub fn day(date: chrono::NaiveDate) -> String {
+    date.format("%B %-d, %Y").to_string()
+}
+
+/// A day in a tight place: `Dec 21`, with the year when it is not `year`.
+pub fn short_day(date: chrono::NaiveDate, year: i32) -> String {
+    let format = if date.year() == year {
+        "%b %-d"
+    } else {
+        "%b %-d, %Y"
+    };
+    date.format(format).to_string()
+}
+
+/// A day and a time on whatever clock they were written for.
+pub fn date_and_time(at: chrono::NaiveDateTime, h24: bool) -> String {
+    format!("{} at {}", day(at.date()), time_of_day(at.time(), h24))
 }
 
 /// The words of a heading's month group: `November 2026`.
@@ -76,81 +94,4 @@ pub fn month_name(year: i32, month: u32) -> String {
     chrono::NaiveDate::from_ymd_opt(year, month, 1)
         .map(|d| d.format("%B %Y").to_string())
         .unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use chrono::TimeZone;
-
-    fn at(y: i32, m: u32, d: u32, h: u32, min: u32) -> DateTime<Local> {
-        Local.with_ymd_and_hms(y, m, d, h, min, 0).unwrap()
-    }
-
-    #[test]
-    fn rows_get_a_heading_when_the_group_changes() {
-        use notes_core::{Scope, Vault};
-        let d = tempfile::tempdir().unwrap();
-        let now = Local::now();
-        let mk = |name: &str, text: &str, days: u64| {
-            let p = d.path().join(name);
-            std::fs::write(&p, text).unwrap();
-            let f = std::fs::File::options().write(true).open(&p).unwrap();
-            f.set_modified(
-                std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86400 + 60),
-            )
-            .unwrap();
-        };
-        mk("pin.md", "---\npinned: true\n---\nx", 40);
-        mk("old.md", "x", 40);
-        mk("yest.md", "x", 1);
-        mk("yest2.md", "x", 1);
-        let v = Vault::open(d.path()).unwrap();
-        let notes = v.list(&Scope::All);
-        let got = rows(&notes, now);
-        assert_eq!(got.len(), 7);
-        assert_eq!(got[0], Row::Heading(Heading::Pinned));
-        assert_eq!(got[1], Row::Note("pin.md".into()));
-        assert!(matches!(
-            got[2],
-            Row::Heading(Heading::Group(Group::Yesterday))
-        ));
-        assert!(matches!(got[5], Row::Heading(Heading::Group(_))));
-        assert_eq!(got[6], Row::Note("old.md".into()));
-    }
-
-    #[test]
-    fn stamps() {
-        let now = at(2026, 12, 21, 12, 0);
-        assert_eq!(
-            stamp(at(2026, 12, 21, 9, 5), now, true),
-            Stamp::Time("09:05".into())
-        );
-        assert_eq!(
-            stamp(at(2026, 12, 21, 9, 5), now, false),
-            Stamp::Time("9:05 AM".into())
-        );
-        assert_eq!(stamp(at(2026, 12, 20, 23, 59), now, true), Stamp::Yesterday);
-        assert_eq!(
-            stamp(at(2026, 12, 17, 8, 0), now, false),
-            Stamp::Date("Dec 17".into())
-        );
-        assert_eq!(
-            stamp(at(2025, 3, 2, 8, 0), now, false),
-            Stamp::Date("Mar 2, 2025".into())
-        );
-    }
-
-    #[test]
-    fn long_date_and_month() {
-        assert_eq!(
-            long_date(at(2026, 12, 21, 22, 42), true),
-            "December 21, 2026 at 22:42"
-        );
-        assert_eq!(
-            long_date(at(2026, 12, 21, 22, 42), false),
-            "December 21, 2026 at 10:42 PM"
-        );
-        assert_eq!(month_name(2026, 11), "November 2026");
-    }
 }

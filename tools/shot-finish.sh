@@ -21,7 +21,7 @@ for theme in ${THEMES:-dark light}; do
     gui_init "$theme" 1100x720
     vptr_up 1100 720
     mkdir -p "$HOME_DIR/.local/share/icons/hicolor/scalable/apps"
-    cp "$GUI_REPO"/res/io.github.prestonbrown.cosmic_ext_jotmark.svg "$HOME_DIR/.local/share/icons/hicolor/scalable/apps/"
+    cp "$GUI_REPO"/res/dev.kuiperbelt.Jotmark.svg "$HOME_DIR/.local/share/icons/hicolor/scalable/apps/"
     app_start "$WORK/app.log"
     run
     click ${VIEW_X:-178} 27

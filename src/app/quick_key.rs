@@ -44,22 +44,19 @@ impl App {
         let said = match keys::install(&setup, false) {
             Ok(Installed::Bound) => {
                 self.refresh_quick_key();
-                return self
-                    .toasts
-                    .push(
-                        Toast::new(fl!("quick-key-bound"))
-                            .action(fl!("undo"), |toast| {
-                                Message::ToastUndo(toast, Box::new(Message::KeyRemove))
-                            })
-                            .duration(Duration::from_secs(8)),
-                    )
-                    .map(cosmic::Action::App);
+                return self.timed_toast(
+                    Toast::new(fl!("quick-key-bound"))
+                        .action(fl!("undo"), |toast| {
+                            Message::ToastUndo(toast, Box::new(Message::KeyRemove))
+                        })
+                        .duration(Duration::from_secs(8)),
+                );
             }
             Ok(Installed::AlreadyBound) => fl!("quick-key-bound"),
             Ok(Installed::Refused(_)) => fl!("quick-key-taken"),
             Err(why) => {
-                log("the Quick Note key could not be set");
-                fl!("quick-key-failed", why = why)
+                log(&format!("the Quick Note key could not be set: {why}"));
+                fl!("quick-key-failed")
             }
         };
         self.quick_key_said(said)
@@ -72,8 +69,8 @@ impl App {
         let said = match keys::remove(&setup) {
             Ok(_) => fl!("quick-key-removed"),
             Err(why) => {
-                log("the Quick Note key could not be removed");
-                fl!("quick-key-failed", why = why)
+                log(&format!("the Quick Note key could not be removed: {why}"));
+                fl!("quick-key-failed")
             }
         };
         self.quick_key_said(said)
@@ -81,8 +78,6 @@ impl App {
 
     fn quick_key_said(&mut self, said: String) -> Task<Message> {
         self.refresh_quick_key();
-        self.toasts
-            .push(Toast::new(said).duration(Duration::from_secs(6)))
-            .map(cosmic::Action::App)
+        self.timed_toast(Toast::new(said).duration(Duration::from_secs(6)))
     }
 }

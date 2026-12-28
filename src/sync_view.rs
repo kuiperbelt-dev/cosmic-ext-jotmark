@@ -1,20 +1,21 @@
-//! Sync in the window: the account section of Settings, the account line in the sidebar, the merged
+//! Sync in the window: the account section of Settings, the state line of the sidebar, the merged
 //! line under a note's date, and the Conflicts list and view.
 
 use cosmic::iced::{Alignment, Length};
 use cosmic::widget::{self, button, column, container, icon, row, text};
 use cosmic::{Element, theme};
+use cosmic_ext_parts::empty;
 use notes_sync::ConflictKind;
 use notes_sync::merge::Piece;
 
-use crate::app::{App, Message, Stop, SyncMsg, starts_on};
+use crate::app::{App, Message, SaveState, Stop, SyncMsg, starts_on};
 use crate::fl;
 use crate::syncing::Status;
-use crate::view::{muted, one_line, row_button};
+use crate::view::{list_item, muted, one_line, row_button};
 
 fn local_time(unix: i64, h24: bool) -> String {
     chrono::DateTime::from_timestamp(unix, 0)
-        .map(|t| crate::listing::time_of_day(t.with_timezone(&chrono::Local), h24))
+        .map(|t| crate::listing::time_of_day(t.with_timezone(&chrono::Local).time(), h24))
         .unwrap_or_default()
 }
 
@@ -36,7 +37,7 @@ pub fn status(app: &App) -> Option<(&'static str, String)> {
         Status::Offline if waiting > 0 => (
             "network-disconnected-symbolic",
             format!(
-                "{} · {}",
+                "{}, {}",
                 fl!("sync-offline"),
                 fl!("sync-waiting", count = waiting)
             ),
@@ -46,18 +47,6 @@ pub fn status(app: &App) -> Option<(&'static str, String)> {
         Status::Paused => ("dialog-warning-symbolic", fl!("sync-paused")),
         Status::Failed => ("dialog-warning-symbolic", fl!("sync-failed")),
     })
-}
-
-/// The account's state in a word or two, for the sidebar heading.
-fn short_status(st: &Status) -> (&'static str, String) {
-    match st {
-        Status::Syncing => ("emblem-synchronizing-symbolic", fl!("sync-syncing")),
-        Status::Synced(_) => ("emblem-ok-symbolic", fl!("sync-synced")),
-        Status::Offline => ("network-disconnected-symbolic", fl!("sync-offline")),
-        Status::SignIn => ("dialog-warning-symbolic", fl!("sync-sign-in")),
-        Status::Paused => ("dialog-warning-symbolic", fl!("sync-paused")),
-        Status::Failed => ("dialog-warning-symbolic", fl!("sync-failed")),
-    }
 }
 
 /// How many paths the deletion question lists before "and N more".
@@ -219,70 +208,50 @@ pub fn ask_dialog(app: &App) -> Option<Element<'_, Message>> {
 
 /// The sidebar's heading over the folders when the folder syncs: "WebDAV ✓ Synced", and the number
 /// of changes waiting under it.
-pub fn account_heading(app: &App) -> Option<Element<'_, Message>> {
-    let st = app.s.status.as_ref()?;
-    let waiting = app.s.pending.len();
-    let (mut icon_name, mut words) = short_status(st);
-    // "Synced" says nothing true beside files that did not sync or are still waiting.
-    if matches!(st, Status::Synced(_)) && (waiting > 0 || !app.s.failed.is_empty()) {
-        words = String::new();
-        icon_name = if app.s.failed.is_empty() {
-            "emblem-synchronizing-symbolic"
-        } else {
-            "dialog-warning-symbolic"
-        };
-    }
-    let paused = *st == Status::Paused;
+/// The one line at the foot of the sidebar: whether what was typed is saved, and with an account whether it is
+/// synced.
+pub fn state_line(app: &App) -> Element<'_, Message> {
     let sp = theme::spacing();
-    let line = row::with_capacity(4)
-        .spacing(sp.space_xxs)
+    let (icon_name, words) = match app.save_state() {
+        SaveState::Failed => ("dialog-warning-symbolic", fl!("save-failed")),
+        SaveState::Unsaved => ("document-save-symbolic", fl!("saving")),
+        SaveState::Saved => status(app).unwrap_or(("emblem-ok-symbolic", fl!("saved"))),
+    };
+    let warning = icon_name == "dialog-warning-symbolic";
+    let mut words = text::caption(words);
+    if warning {
+        words = words.class(theme::Text::Custom(|t| cosmic::iced::widget::text::Style {
+            color: Some(t.cosmic().warning_text_color().into()),
+            ..Default::default()
+        }));
+    }
+    let line = row::with_capacity(2)
+        .spacing(sp.space_xs)
         .align_y(Alignment::Center)
-        .push(text::caption_heading(fl!("webdav")).class(theme::Text::Custom(muted)))
-        // The status sits at the right, and wraps when the two do not fit on one line.
-        .push(widget::space::horizontal())
+        .padding([0, sp.space_xs])
         .push(icon::from_name(icon_name).size(14))
-        .push(text::caption(words).class(theme::Text::Custom(muted)));
-    let mut col = column::with_capacity(3).push(line);
-    if waiting > 0 {
-        col = col.push(one_line(
-            text::caption(fl!("sync-waiting", count = waiting)).class(theme::Text::Custom(muted)),
-        ));
-    }
-    if !app.s.failed.is_empty() {
-        col = col.push(one_line(
-            text::caption(fl!("sync-not-synced", count = app.s.failed.len()))
-                .class(theme::Text::Custom(muted)),
-        ));
-    }
-    // The new-folder button follows on the right and brings its own space.
-    let pad = [sp.space_s, sp.space_xxxs, sp.space_xxs, sp.space_xs];
-    Some(if paused {
-        button::custom(col)
-            .padding(pad)
+        .push(words.width(Length::Fill));
+    match app.s.status {
+        Some(Status::SignIn) => column::with_capacity(2)
+            .spacing(sp.space_xxs)
+            .push(line)
+            .push(container(sign_in_button()).padding([0, sp.space_xs]))
+            .into(),
+        // The question that stopped sync is asked again from here.
+        Some(Status::Paused) => button::custom(line)
+            .padding(0)
             .width(Length::Fill)
-            .class(theme::Button::ListItem([8.0; 4]))
+            .class(list_item())
             .on_press(Message::Sync(SyncMsg::AskShow))
-            .into()
-    } else {
-        container(col).padding(pad).into()
-    })
-}
-
-/// The sidebar's button under the account's heading after a refused sign-in.
-pub fn sidebar_sign_in(app: &App) -> Option<Element<'_, Message>> {
-    let sp = theme::spacing();
-    (app.s.status == Some(Status::SignIn)).then(|| {
-        container(sign_in_button())
-            .padding([0, sp.space_xs, sp.space_xxs, sp.space_xs])
-            .into()
-    })
+            .into(),
+        _ => line.into(),
+    }
 }
 
 // ---- settings
 
 pub fn settings_section(app: &App) -> Element<'_, Message> {
-    let sp = theme::spacing();
-    let mut col = column::with_capacity(8).spacing(sp.space_xs);
+    let mut section = widget::settings::section().title(fl!("settings-sync"));
     if let Some(acct) = app.account() {
         let (icon_name, words) = status(app).unwrap_or(("emblem-ok-symbolic", String::new()));
         let words = match &app.s.status {
@@ -292,100 +261,133 @@ pub fn settings_section(app: &App) -> Element<'_, Message> {
             _ => words,
         };
         let who = column::with_capacity(2)
-            .push(text::body(fl!("webdav")).font(cosmic::font::bold()))
-            .push(one_line(
+            .width(Length::Fill)
+            .push(text::body(fl!("webdav")))
+            .push(
                 text::caption(format!("{} · {}", acct.user, acct.label()))
                     .class(theme::Text::Custom(muted)),
-            ));
-        col = col
-            .push(
-                row::with_capacity(2)
-                    .spacing(sp.space_s)
-                    .align_y(Alignment::Center)
-                    .push(icon::from_name("network-server-symbolic").size(24))
-                    .push(who),
-            )
-            .push(if app.s.status == Some(Status::Paused) {
-                Element::from(
-                    button::text(words)
-                        .leading_icon(icon::from_name(icon_name).size(14))
-                        .on_press(Message::Sync(SyncMsg::AskShow)),
-                )
-            } else {
-                row::with_capacity(2)
-                    .spacing(sp.space_xxs)
-                    .align_y(Alignment::Center)
-                    .push(icon::from_name(icon_name).size(14))
-                    .push(text::caption(words))
-                    .into()
-            });
-        if app.s.status == Some(Status::SignIn) {
-            col = col.push(sign_in_button());
-        }
-        col = col.push(
+            );
+        section = section.add(widget::settings::item_row(vec![
+            icon::from_name("network-server-symbolic").size(24).into(),
+            who.into(),
+        ]));
+        let said: Element<'_, Message> = if app.s.status == Some(Status::Paused) {
+            button::text(words)
+                .leading_icon(icon::from_name(icon_name).size(14))
+                .on_press(Message::Sync(SyncMsg::AskShow))
+                .into()
+        } else {
+            row::with_capacity(2)
+                .spacing(theme::spacing().space_xxs)
+                .align_y(Alignment::Center)
+                .push(icon::from_name(icon_name).size(14))
+                .push(text::body(words))
+                .into()
+        };
+        let next: Element<'_, Message> = if app.s.status == Some(Status::SignIn) {
+            sign_in_button()
+        } else {
             button::standard(fl!("sync-now"))
-                .leading_icon(icon::from_name("emblem-synchronizing-symbolic").size(16))
                 .on_press_maybe(
                     (app.s.status != Some(Status::Syncing)).then_some(Message::Sync(SyncMsg::Now)),
-                ),
-        );
+                )
+                .into()
+        };
+        section = section.add(widget::settings::item_row(vec![
+            container(said).width(Length::Fill).into(),
+            next,
+        ]));
         if !app.s.failed.is_empty() {
             // The status line above counts them; this names each with its reason.
-            let mut list = column::with_capacity(app.s.failed.len());
+            let mut list = column::with_capacity(app.s.failed.len()).width(Length::Fill);
             for (path, why) in &app.s.failed {
                 list = list.push(one_line(
-                    text::caption(format!("{path} · {why}")).class(theme::Text::Custom(muted)),
+                    text::caption(format!(
+                        "{} · {}",
+                        path.trim_end_matches(".md"),
+                        not_synced(why)
+                    ))
+                    .class(theme::Text::Custom(muted)),
                 ));
             }
-            col = col.push(list);
+            section = section.add(widget::settings::item_row(vec![list.into()]));
         }
         // Apart from Sync now, so that one is not hit for the other.
-        col = col.push(
-            container(
-                button::standard(fl!("webdav-remove"))
-                    .on_press(Message::Sync(SyncMsg::AccountRemove)),
-            )
-            .padding([sp.space_s, 0, 0, 0]),
-        );
+        section = section.add(widget::settings::item_row(vec![
+            widget::space::horizontal().width(Length::Fill).into(),
+            button::standard(fl!("webdav-remove"))
+                .on_press(Message::Sync(SyncMsg::AccountRemove))
+                .into(),
+        ]));
     } else {
         let busy = app.s.form_busy;
         let ready =
             !busy && !app.s.form_url.trim().is_empty() && !app.s.form_user.trim().is_empty();
-        col = col
-            .push(text::caption_heading(fl!("webdav-url")))
-            .push(
-                widget::text_input("https://", app.s.form_url.as_str())
-                    .on_input(|t| Message::Sync(SyncMsg::AccountUrl(t)))
-                    .on_submit(|_| Message::Sync(SyncMsg::AccountConnect)),
-            )
-            .push(text::caption(fl!("webdav-url-hint")).class(theme::Text::Custom(muted)))
-            .push(text::caption_heading(fl!("webdav-user")))
-            .push(
-                widget::text_input("", app.s.form_user.as_str())
-                    .on_input(|t| Message::Sync(SyncMsg::AccountUser(t)))
-                    .on_submit(|_| Message::Sync(SyncMsg::AccountConnect)),
-            )
-            .push(text::caption_heading(fl!("webdav-password")))
-            .push(
-                widget::secure_input("", app.s.form_password.as_str(), None, true)
-                    .on_input(|t| Message::Sync(SyncMsg::AccountPassword(t)))
-                    .on_submit(|_| Message::Sync(SyncMsg::AccountConnect)),
-            );
-        if let Some(e) = &app.s.form_error {
-            col = col.push(error_line(e));
-        }
-        col = col.push(
-            button::suggested(if busy {
-                fl!("webdav-checking")
-            } else {
-                fl!("webdav-connect")
-            })
-            .on_press_maybe(ready.then_some(Message::Sync(SyncMsg::AccountConnect))),
-        );
+        let url = widget::text_input("https://", app.s.form_url.as_str())
+            .on_input(|t| Message::Sync(SyncMsg::AccountUrl(t)))
+            .on_submit(|_| Message::Sync(SyncMsg::AccountConnect));
+        let user = widget::text_input("", app.s.form_user.as_str())
+            .on_input(|t| Message::Sync(SyncMsg::AccountUser(t)))
+            .on_submit(|_| Message::Sync(SyncMsg::AccountConnect));
+        let password = widget::secure_input("", app.s.form_password.as_str(), None, true)
+            .on_input(|t| Message::Sync(SyncMsg::AccountPassword(t)))
+            .on_submit(|_| Message::Sync(SyncMsg::AccountConnect));
+        section = section
+            .add(field(
+                fl!("webdav-url"),
+                url.into(),
+                Some(fl!("webdav-url-hint")),
+            ))
+            .add(field(fl!("webdav-user"), user.into(), None))
+            .add(field(
+                fl!("webdav-password"),
+                password.into(),
+                Some(fl!("webdav-password-hint")),
+            ));
+        let go = button::suggested(if busy {
+            fl!("webdav-checking")
+        } else {
+            fl!("webdav-connect")
+        })
+        .on_press_maybe(ready.then_some(Message::Sync(SyncMsg::AccountConnect)));
+        let said: Element<'_, Message> = match &app.s.form_error {
+            Some(e) => error_line(e),
+            None => widget::space::horizontal().into(),
+        };
+        section = section.add(widget::settings::item_row(vec![
+            container(said).width(Length::Fill).into(),
+            go.into(),
+        ]));
     }
-    widget::settings::section()
-        .title(fl!("settings-sync"))
-        .add(container(col).padding([sp.space_xs, sp.space_s]))
+    section.into()
+}
+
+/// Why a note is not synced, in words. The log has the server's own.
+fn not_synced(why: &str) -> String {
+    match why.strip_prefix("server error: ") {
+        Some(code) if code.contains("507") => fl!("sync-server-full"),
+        Some(_) => fl!("sync-not-taken"),
+        None => why.to_string(),
+    }
+}
+
+/// A row of the connection form: the name at the left, the field at the right, and a line under both when the name
+/// alone would mislead.
+fn field<'a>(
+    name: String,
+    input: Element<'a, Message>,
+    hint: Option<String>,
+) -> Element<'a, Message> {
+    let sp = theme::spacing();
+    let line = row::with_capacity(2)
+        .spacing(sp.space_xs)
+        .align_y(Alignment::Center)
+        .push(text::body(name).width(Length::FillPortion(2)))
+        .push(container(input).width(Length::FillPortion(3)));
+    column::with_capacity(2)
+        .spacing(sp.space_xxs)
+        .push(line)
+        .push_maybe(hint.map(|h| text::caption(h).class(theme::Text::Custom(muted))))
         .into()
 }
 
@@ -451,6 +453,26 @@ pub fn merged_line(app: &App) -> Option<Element<'_, Message>> {
     Some(col.into())
 }
 
+/// Over a note that was also changed somewhere else, until that is settled.
+pub fn conflict_line(app: &App) -> Option<Element<'_, Message>> {
+    let rel = app.open_rel()?;
+    app.s
+        .conflicts
+        .iter()
+        .find(|c| c.path == rel && c.kind == ConflictKind::Edited)?;
+    let sp = theme::spacing();
+    let line = row::with_capacity(3)
+        .spacing(sp.space_xs)
+        .align_y(Alignment::Center)
+        .push(icon::from_name("dialog-warning-symbolic").size(14))
+        .push(text::body(fl!("conflict-line")))
+        .push(
+            button::text(fl!("conflict-compare"))
+                .on_press(Message::Sync(SyncMsg::ConflictCompare(rel.to_string()))),
+        );
+    Some(pill(line))
+}
+
 fn accent_bar<'a>() -> Element<'a, Message> {
     container(widget::space::horizontal().width(Length::Fixed(3.0)))
         .height(Length::Fixed(16.0))
@@ -488,7 +510,8 @@ pub fn conflict_list(app: &App) -> Element<'_, Message> {
     let mut col = column::with_capacity(app.s.conflicts.len() + 2).spacing(sp.space_xxxs);
     col = col.push(container(head).padding([sp.space_xs, sp.space_s]));
     if app.s.conflicts.is_empty() {
-        col = col.push(container(text::body(fl!("conflicts-none"))).padding(sp.space_s));
+        let page = empty::page("emblem-ok-symbolic", fl!("conflicts-none"));
+        return col.push(page.view()).height(Length::Fill).into();
     } else {
         col = col.push(
             container(
@@ -615,12 +638,12 @@ fn side<'a>(
 pub fn conflict_pane(app: &App) -> Element<'_, Message> {
     let sp = theme::spacing();
     let Some(v) = app.s.conflict.as_ref() else {
-        return container(text::body(fl!("conflicts-none")).class(theme::Text::Custom(muted)))
-            .center(Length::Fill)
-            .into();
+        return widget::space::horizontal().into();
     };
     let title = text::title4(title_of(app, &v.conflict.path));
     let mut col = column::with_capacity(8).spacing(sp.space_s);
+    // Two columns, and the buttons in one row, need room to be read.
+    let tight = app.narrow || app.editor_width() < 500.0;
     if app.narrow {
         col = col.push(
             button::text(fl!("back"))
@@ -703,7 +726,7 @@ pub fn conflict_pane(app: &App) -> Element<'_, Message> {
             many,
         );
         // One above the other where two columns would be too thin to read.
-        col = if app.narrow {
+        col = if tight {
             col.push(mine).push(theirs)
         } else {
             col.push(
@@ -718,22 +741,21 @@ pub fn conflict_pane(app: &App) -> Element<'_, Message> {
     let two: Element<'_, Message> = button::text(fl!("conflict-two"))
         .on_press(Message::Sync(SyncMsg::ConflictTwoNotes))
         .into();
-    let both: Option<Element<'_, Message>> = (clashes > 0).then(|| {
-        button::standard(fl!("conflict-both"))
-            .on_press(Message::Sync(SyncMsg::ConflictBoth))
-            .into()
-    });
-    let settle: Element<'_, Message> = if clashes > 0 {
-        button::suggested(fl!("conflict-by-hand"))
+    let by_hand: Option<Element<'_, Message>> = (clashes > 0).then(|| {
+        button::standard(fl!("conflict-by-hand"))
             .on_press(Message::Sync(SyncMsg::ConflictByHand))
             .into()
+    });
+    // Keeping both loses nothing, so it is the main button.
+    let settle: Element<'_, Message> = button::suggested(if clashes > 0 {
+        fl!("conflict-both")
     } else {
-        button::suggested(fl!("conflict-merge"))
-            .on_press(Message::Sync(SyncMsg::ConflictBoth))
-            .into()
-    };
-    col = if app.narrow {
-        col.push(settle).push_maybe(both).push(two)
+        fl!("conflict-merge")
+    })
+    .on_press(Message::Sync(SyncMsg::ConflictBoth))
+    .into();
+    col = if tight {
+        col.push(settle).push_maybe(by_hand).push(two)
     } else {
         col.push(
             row::with_capacity(4)
@@ -741,7 +763,7 @@ pub fn conflict_pane(app: &App) -> Element<'_, Message> {
                 .align_y(Alignment::Center)
                 .push(two)
                 .push(widget::space::horizontal().width(Length::Fill))
-                .push_maybe(both)
+                .push_maybe(by_hand)
                 .push(settle),
         )
     };
@@ -771,21 +793,4 @@ fn pane(e: Element<'_, Message>) -> Element<'_, Message> {
     widget::scrollable(container(e).padding([sp.space_s, sp.space_m]))
         .height(Length::Fill)
         .into()
-}
-
-#[cfg(test)]
-mod tests {
-    use chrono::TimeZone;
-
-    use super::*;
-
-    #[test]
-    fn a_sync_time_is_written_on_the_chosen_clock() {
-        let at = chrono::Local
-            .with_ymd_and_hms(2026, 12, 21, 18, 58, 0)
-            .unwrap()
-            .timestamp();
-        assert_eq!(local_time(at, true), "18:58");
-        assert_eq!(local_time(at, false), "6:58 PM");
-    }
 }

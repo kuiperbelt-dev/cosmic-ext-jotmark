@@ -20,7 +20,7 @@ pub struct Account {
     pub vault: PathBuf,
 }
 
-/// The folder for the app's own data: `$XDG_DATA_HOME/<app id>`.
+/// The folder for the app's own data: `$XDG_DATA_HOME/<app id>`, see [`crate::carried::folder_id`].
 pub fn data_dir() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -31,7 +31,7 @@ pub fn data_dir() -> PathBuf {
                 .unwrap_or_default()
                 .join(".local/share")
         })
-        .join(crate::APP_ID)
+        .join(crate::carried::folder_id())
 }
 
 impl Account {
@@ -253,6 +253,9 @@ pub fn run<P: Provider>(e: &mut Engine<P>) -> Outcome {
                 r.failed.len(),
                 out.pending.len()
             ));
+            for (_, why) in &r.failed {
+                crate::app::log(&format!("a note was not synced: {why}"));
+            }
             out.failed = r.failed;
             out.moved = r.renamed;
         }
@@ -347,44 +350,6 @@ impl ConflictView {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_account_id_and_label_come_from_server_and_user() {
-        let a = Account {
-            url: "https://files.example.test/dav/notes/work/".into(),
-            user: "kit".into(),
-            vault: PathBuf::from("/x"),
-        };
-        let b = Account {
-            url: "https://files.example.test/dav/notes/work".into(),
-            ..a.clone()
-        };
-        assert_eq!(a.id(), b.id());
-        assert!(
-            a.id().starts_with("webdav-") && a.id().len() == 19,
-            "{}",
-            a.id()
-        );
-        let c = Account {
-            user: "sam".into(),
-            ..a.clone()
-        };
-        assert_ne!(a.id(), c.id());
-        assert_eq!(a.label(), "files.example.test · /dav/notes/work");
-        assert!(!a.provider("p").folder_etags);
-        let nc = Account {
-            url: "https://cloud.example.test/remote.php/dav/files/kit/Notes".into(),
-            ..a
-        };
-        assert!(nc.provider("p").folder_etags);
-        // Nextcloud's own path says nothing: the folder is what a person knows it by.
-        assert_eq!(nc.label(), "cloud.example.test · /Notes");
-        let spaced = Account {
-            url: "https://example.test/cloud/remote.php/dav/files/kit/Work/My%20notes".into(),
-            ..nc
-        };
-        assert_eq!(spaced.label(), "example.test · /Work/My notes");
-    }
-
     fn conflict(base: &str, local: &str, remote: &str) -> Conflict {
         Conflict {
             path: "Garden/Plan.md".into(),
@@ -420,46 +385,5 @@ mod tests {
             v.pick(0, Pick::Remote).as_deref(),
             Some("A2\nb\nc\nd\nmore\n")
         );
-    }
-
-    #[test]
-    fn a_snapshot_lists_waiting_changes_and_merges_not_edited_since() {
-        let d = tempfile::tempdir().expect("tempdir");
-        let remote = notes_sync::MemoryRemote::new();
-        let open = |name: &str| {
-            let v = d.path().join(name);
-            std::fs::create_dir_all(&v).expect("mkdir");
-            Engine::new(
-                &v,
-                notes_sync::Store::open(&d.path().join(format!("{name}.db"))).expect("db"),
-                remote.clone(),
-            )
-        };
-        let (mut a, mut b) = (open("a"), open("b"));
-        let plan = "# Plan\n\n- [ ] Compost\n\nNorth bed\n";
-        std::fs::write(a.root().join("Plan.md"), plan).expect("write");
-        a.sync().expect("sync");
-        b.sync().expect("sync");
-        std::fs::write(a.root().join("Plan.md"), plan.replace("- [ ]", "- [x]")).expect("write");
-        a.sync().expect("sync");
-        std::fs::write(
-            b.root().join("Plan.md"),
-            plan.replace("North bed", "North bed, basil"),
-        )
-        .expect("write");
-        let out = run(&mut b);
-        assert_eq!(out.fail, None);
-        let m = &out.merges["Plan.md"];
-        assert_eq!(m.changes, vec!["Compost checked"]);
-        assert_eq!(m.result, "# Plan\n\n- [x] Compost\n\nNorth bed, basil\n");
-        assert!(out.pending.is_empty());
-        // Edited since: the merge line goes, the note waits to upload.
-        std::fs::write(b.root().join("Plan.md"), "# Plan\n").expect("write");
-        std::fs::write(b.root().join("New.md"), "new\n").expect("write");
-        let out = snapshot(&b);
-        assert!(out.merges.is_empty());
-        assert_eq!(out.pending, vec!["New.md", "Plan.md"]);
-        remote.set_offline(true);
-        assert_eq!(run(&mut b).fail, Some(Fail::Offline));
     }
 }

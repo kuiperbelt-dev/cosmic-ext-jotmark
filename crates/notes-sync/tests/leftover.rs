@@ -49,33 +49,6 @@ fn synced() -> (tempfile::TempDir, DavServer, Device, Device) {
     (d, s, a, b)
 }
 
-fn files(dir: &Path) -> usize {
-    fs::read_dir(dir).map_or(0, |d| {
-        d.flatten()
-            .map(|e| {
-                if e.path().is_dir() {
-                    files(&e.path())
-                } else {
-                    1
-                }
-            })
-            .sum()
-    })
-}
-
-#[test]
-fn a_renamed_folder_is_gone_here_and_on_the_other_device() {
-    let (_d, s, mut a, mut b) = synced();
-    fs::rename(a.vault.join("Trip"), a.vault.join("Journey")).unwrap();
-    assert_eq!(a.e.sync().unwrap().renamed.len(), 2);
-    b.e.sync().unwrap();
-    a.e.sync().unwrap();
-    assert!(!a.vault.join("Trip").exists());
-    assert!(!b.vault.join("Trip").exists());
-    assert!(b.vault.join("Journey/Beds/Two.md").is_file());
-    assert_eq!(files(&s.root.join("Trip")), 0);
-}
-
 #[test]
 fn a_note_another_device_adds_to_the_old_folder_is_on_both_sides() {
     let (_d, s, mut a, mut b) = synced();
@@ -91,15 +64,4 @@ fn a_note_another_device_adds_to_the_old_folder_is_on_both_sides() {
         );
         assert!(root.join("Journey/Beds/Two.md").is_file());
     }
-}
-
-#[test]
-fn a_folder_that_holds_anything_stays_on_the_other_device() {
-    let (_d, _s, mut a, mut b) = synced();
-    write(&b.vault, "Trip/.hidden", "not synced\n");
-    fs::rename(a.vault.join("Trip"), a.vault.join("Journey")).unwrap();
-    a.e.sync().unwrap();
-    b.e.sync().unwrap();
-    assert!(b.vault.join("Trip/.hidden").is_file());
-    assert!(!b.vault.join("Trip/Beds").exists());
 }

@@ -10,7 +10,8 @@ use std::collections::HashMap;
 
 use cosmic::iced::ContentFit;
 use cosmic::widget::image::Handle;
-use notes_core::blocks::{Align, Block, Inline, blocks, inline};
+use notes_core::Inline;
+use notes_core::blocks::{Align, Block, blocks, inline};
 
 use crate::app::Message;
 
@@ -20,6 +21,16 @@ pub enum Link {
     Note(String),
     Web(String),
     Tag(String),
+}
+
+impl From<notes_core::Link> for Link {
+    fn from(link: notes_core::Link) -> Self {
+        match link {
+            notes_core::Link::Note(name) => Link::Note(name),
+            notes_core::Link::Web(address) => Link::Web(address),
+            notes_core::Link::Tag(tag) => Link::Tag(tag),
+        }
+    }
 }
 
 // libcosmic's own typography presets (size, line height) for the heading levels; it has no link-capable text
@@ -48,41 +59,37 @@ fn spans(
     let c = t.cosmic();
     let accent: cosmic::iced::Color = c.accent_text_color().into();
     let dim: cosmic::iced::Color = c.palette.neutral_8.into();
-    let mut out = Vec::new();
-    for piece in inline(src) {
-        let s = match piece {
-            Inline::Text(s) => span(s).font(base),
-            Inline::Bold(s) => span(s).font(Font {
-                weight: Weight::Bold,
-                ..base
-            }),
-            Inline::Italic(s) => span(s).font(Font {
-                style: Style::Italic,
-                ..base
-            }),
-            Inline::Code(s) => span(s).font(cosmic::font::mono()),
-            Inline::Web { label, url } => span(label)
-                .font(base)
-                .color(accent)
-                .underline(true)
-                .link(Link::Web(url)),
-            Inline::Note { target, label } => span(label)
-                .font(base)
-                .color(accent)
-                .underline(true)
-                .link(Link::Note(target)),
-            Inline::Tag(tag) => span(format!("#{tag}"))
-                .font(base)
-                .color(accent)
-                .link(Link::Tag(tag)),
-        };
-        out.push(if done {
-            s.strikethrough(true).color(dim)
+    let marker = cosmic::iced::Color {
+        a: if c.is_dark { 0.3 } else { 0.7 },
+        ..c.palette.ext_yellow.into()
+    };
+    let one = |piece: Inline| {
+        let look = piece.style;
+        let mut font = if look.code {
+            cosmic::font::mono()
         } else {
-            s
-        });
-    }
-    out
+            base
+        };
+        if look.bold {
+            font.weight = Weight::Bold;
+        }
+        if look.italic {
+            font.style = Style::Italic;
+        }
+        let color = if done {
+            Some(dim)
+        } else {
+            (look.link || look.tag).then_some(accent)
+        };
+        span(piece.text)
+            .font(font)
+            .color_maybe(color)
+            .underline(look.link)
+            .strikethrough(done || look.struck)
+            .background_maybe(look.highlight.then_some(marker))
+            .link_maybe(piece.link.map(Link::from))
+    };
+    inline(src).into_iter().map(one).collect()
 }
 
 fn rich<'a>(
@@ -100,7 +107,10 @@ fn rich<'a>(
 }
 
 /// A block you can click to edit its source line.
-fn editable<'a>(e: impl Into<Element<'a, Message>>, line: usize) -> Element<'a, Message> {
+pub(crate) fn editable<'a>(
+    e: impl Into<Element<'a, Message>>,
+    line: usize,
+) -> Element<'a, Message> {
     widget::mouse_area(e)
         .on_release(Message::EditAt(line))
         .into()
@@ -170,6 +180,23 @@ fn kind_gap(prev: Option<&Block>, cur: &Block) -> f32 {
         (Some(p), c) if tight(p) && tight(c) => sp.space_xxxs.into(),
         (_, Block::Heading { .. }) => sp.space_m.into(),
         _ => sp.space_xs.into(),
+    }
+}
+
+/// A picture of a note, or the name of one that is not there.
+pub(crate) fn picture<'a>(
+    image: Option<&Handle>,
+    alt: &str,
+    width: Option<u32>,
+) -> Element<'a, Message> {
+    match image {
+        Some(h) => widget::image(h.clone())
+            .content_fit(ContentFit::ScaleDown)
+            .width(width.map_or(Length::Fill, |w| Length::Fixed(w as f32)))
+            .into(),
+        None => text::caption(crate::fl!("image-missing", name = alt))
+            .class(theme::Text::Custom(crate::view::muted))
+            .into(),
     }
 }
 
@@ -250,19 +277,7 @@ pub fn view<'a>(body: &str, images: &HashMap<String, Handle>) -> Element<'a, Mes
                 target,
                 alt,
                 width,
-            } => match images.get(target) {
-                Some(h) => editable(
-                    widget::image(h.clone())
-                        .content_fit(ContentFit::ScaleDown)
-                        .width(width.map_or(Length::Fill, |w| Length::Fixed(w as f32))),
-                    *line,
-                ),
-                None => editable(
-                    text::caption(crate::fl!("image-missing", name = alt.clone()))
-                        .class(theme::Text::Custom(crate::view::muted)),
-                    *line,
-                ),
-            },
+            } => editable(picture(images.get(target), alt, *width), *line),
             Block::Item {
                 line,
                 depth,

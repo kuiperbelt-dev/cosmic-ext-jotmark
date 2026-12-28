@@ -1,0 +1,20 @@
+[package]
+name = "markdown-text"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Markdown text being edited: lines, pieces, caret, selection, moves, edits and undo, without a screen"
+
+[features]
+# Markdown from the HTML that other programs put on the clipboard.
+html = ["dep:html5ever"]
+
+[dependencies]
+html5ever = { version = "0.40", optional = true }
+similar = "2"
+unicode-segmentation = "1"
+
+[dev-dependencies]
+# Another reader of Markdown, to compare with. For the tests only.
+pulldown-cmark = { version = "0.13", default-features = false }

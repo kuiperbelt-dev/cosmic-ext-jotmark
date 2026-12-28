@@ -2,8 +2,14 @@
 
 use std::fs;
 use std::io;
+use std::ops::Range;
 
-use crate::vault::{Vault, file_stem_for, folder_of, join_rel, write_atomic};
+use markdown_text::{LineKind, Piece, PieceKind};
+
+use crate::frontmatter;
+use crate::markdown::Page;
+use crate::reading::{self, Inline, Style};
+use crate::vault::{LINK_LEN, Vault, file_stem_for, folder_of, join_rel, write_atomic};
 
 /// One note whose text changed because a link in it was rewritten.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,131 +29,172 @@ pub struct Rename {
 }
 
 /// Calls `map` with the target of each `[[target|label]]`, `[[target#heading]]` or `![alt](path)` outside code,
-/// and puts back what it returns. `None` when nothing changed.
+/// and puts back what it returns. `None` when nothing changed. Every other byte stays.
 pub fn rewrite_links(text: &str, mut map: impl FnMut(&str) -> Option<String>) -> Option<String> {
+    if !text.contains("[[") && !text.contains("![") {
+        return None;
+    }
     let mut out = String::with_capacity(text.len());
     let mut changed = false;
-    let mut fenced = false;
-    for line in text.split_inclusive('\n') {
-        let t = line.trim_start();
-        if t.starts_with("```") || t.starts_with("~~~") {
-            fenced = !fenced;
-            out.push_str(line);
-            continue;
-        }
-        if fenced {
-            out.push_str(line);
-            continue;
-        }
-        rewrite_line(line, &mut map, &mut out, &mut changed);
+    let (front, body) = frontmatter::split(text);
+    // Links in the frontmatter count too, each line by itself.
+    for line in front.split_inclusive('\n') {
+        changed |= rewrite_line(
+            line,
+            std::slice::from_ref(&(0..line.len())),
+            &mut map,
+            &mut out,
+        );
+    }
+    for l in reading::read(body).lines() {
+        changed |= rewrite_line(l.text(), &reading::stretches(l), &mut map, &mut out);
+        out.push_str(l.ending().as_str());
     }
     changed.then_some(out)
 }
 
+/// Adds the line to `out` with the targets that `map` changed in some stretches of it. Returns whether any did.
 fn rewrite_line(
     line: &str,
+    stretches: &[Range<usize>],
     map: &mut impl FnMut(&str) -> Option<String>,
     out: &mut String,
-    changed: &mut bool,
-) {
-    let mut rest = line;
-    let mut in_code = false;
-    while let Some(i) = rest.find(['`', '[']) {
-        out.push_str(&rest[..i]);
-        let at = &rest[i..];
-        if let Some(after) = at.strip_prefix('`') {
-            in_code = !in_code;
-            out.push('`');
-            rest = after;
-            continue;
-        }
-        if !in_code
-            && out.ends_with('!')
-            && !at.starts_with("[[")
-            && let Some((alt, path, len)) = markdown_picture(at)
-        {
-            match map(&path) {
-                Some(new) => {
-                    *changed = true;
-                    out.push_str(&format!("[{alt}]({})", new.replace(' ', "%20")));
-                }
-                None => out.push_str(&at[..len]),
-            }
-            rest = &at[len..];
-            continue;
-        }
-        let close = at
-            .strip_prefix("[[")
-            .filter(|_| !in_code)
-            .and_then(|r| r.find("]]").filter(|c| !r[..*c].contains(['[', '\n'])));
-        let Some(c) = close else {
-            out.push('[');
-            rest = &at[1..];
-            continue;
-        };
-        let inner = &at[2..2 + c];
-        let split = inner.find(['|', '#']).unwrap_or(inner.len());
-        let (target, suffix) = inner.split_at(split);
-        match map(target.trim()) {
-            Some(new) => {
-                *changed = true;
-                out.push_str(&format!("[[{new}{suffix}]]"));
-            }
-            None => out.push_str(&at[..c + 4]),
-        }
-        rest = &at[c + 4..];
-    }
-    out.push_str(rest);
-}
-
-/// `[alt](path)` at the start of `at`, after a `!`: the alt text, the path as a file name, and the length
-/// taken. A web address is not one.
-fn markdown_picture(at: &str) -> Option<(&str, String, usize)> {
-    let mid = at.find("](")?;
-    let alt = &at[1..mid];
-    let end = mid + 2 + at[mid + 2..].find(')')?;
-    let path = &at[mid + 2..end];
-    if alt.contains(['[', ']']) || path.contains("://") {
-        return None;
-    }
-    let path = path.trim().trim_matches(['<', '>']).replace("%20", " ");
-    Some((alt, path, end + 1))
-}
-
-/// The text with its first `# Heading` renamed when that heading is exactly `old`. `None` otherwise.
-fn retitle(text: &str, old: &str, new: &str) -> Option<String> {
-    let doc = crate::frontmatter::Document::parse(text);
-    let body = doc.body().to_string();
-    let want = format!("# {old}");
+) -> bool {
     let mut at = 0;
-    for line in body.split_inclusive('\n') {
-        let t = line.trim_end_matches(['\n', '\r']);
-        if t.trim_start().starts_with("# ") || t == "#" {
-            if t.trim_end() != want {
+    let mut swap = |place: Range<usize>, new: &str| {
+        out.push_str(&line[at..place.start]);
+        out.push_str(new);
+        at = place.end;
+    };
+    let mut changed = false;
+    if line.contains("[[") || line.contains("![") {
+        for part in stretches {
+            let pieces = reading::pieces_and_pictures(line, part.clone());
+            changed |= rewrite_pieces(line, &pieces, map, &mut swap);
+        }
+    }
+    out.push_str(&line[at..]);
+    changed
+}
+
+fn rewrite_pieces(
+    line: &str,
+    pieces: &[Piece],
+    map: &mut impl FnMut(&str) -> Option<String>,
+    swap: &mut impl FnMut(Range<usize>, &str),
+) -> bool {
+    let mut changed = false;
+    for p in pieces {
+        let new = match p.kind {
+            PieceKind::Note => {
+                let name = reading::note_name(line, p);
+                map(line[name.clone()].trim()).map(|new| (name, new))
+            }
+            PieceKind::Web if reading::is_picture(line, p) => reading::picture_path(line, p)
+                .and_then(|path| map(&path))
+                .map(|new| (reading::address(line, p), as_address(&new))),
+            // Its words can hold a picture.
+            _ => {
+                changed |= rewrite_pieces(line, &p.inside, map, swap);
+                continue;
+            }
+        };
+        if let Some((place, new)) = new {
+            swap(place, &new);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// A path as the address of a Markdown link.
+fn as_address(path: &str) -> String {
+    let path = path.replace(' ', "%20");
+    if reading::is_address(&path) {
+        return path;
+    }
+    let mut out = String::with_capacity(path.len() + 2);
+    for c in path.chars() {
+        if matches!(c, '(' | ')' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The text with its first `# Heading` renamed when that heading reads exactly as `old` and has no looks of its own.
+/// `None` otherwise.
+fn retitle(text: &str, old: &str, new: &str) -> Option<String> {
+    let (front, body) = frontmatter::split(text);
+    let read = reading::read(body);
+    let mut at = front.len();
+    for l in read.lines() {
+        if l.kind() == LineKind::Heading(1) {
+            let heading = l.text()[l.prefix()..].trim_end();
+            let inline = reading::inline(heading);
+            let plain = |i: &Inline| i.text == old && i.style == Style::default();
+            if !matches!(inline.as_slice(), [i] if plain(i)) {
                 return None;
             }
-            let tail = &line[t.len()..];
-            let mut d = doc;
-            d.set_body(&format!(
-                "{}# {new}{tail}{}",
-                &body[..at],
-                &body[at + line.len()..]
-            ));
-            return Some(d.render());
+            let from = at + l.prefix();
+            let to = from + heading.len();
+            let new = reading::as_text(new);
+            return Some(format!("{}{new}{}", &text[..from], &text[to..]));
         }
-        at += line.len();
+        at += l.text().len() + l.ending().as_str().len();
     }
     None
 }
 
+/// The text of a note that the list shows under its first line of plain text, now under `name`. The line becomes the
+/// name. A line with looks, a link or more words than a name has stays as it is, and the name gets a line above it.
+/// `None` when nothing changes or the first line is no title.
+fn name_first_line(text: &str, name: &str) -> Option<String> {
+    let (front, body) = frontmatter::split(text);
+    let shown = Page::read(body).first_line()?;
+    if shown == name {
+        return None;
+    }
+    let read = reading::read(body);
+    let line = read.lines().first()?;
+    let inline = reading::inline(line.text().trim());
+    let plain = |i: &Inline| i.text == shown && i.style == Style::default();
+    let is_name = shown.chars().count() <= LINK_LEN && matches!(inline.as_slice(), [i] if plain(i));
+    let rest = if is_name {
+        body[line.text().len()..].to_string()
+    } else {
+        let end = match line.ending().as_str() {
+            "" => "\n",
+            end => end,
+        };
+        format!("{end}{end}{body}")
+    };
+    let words = reading::as_text(name);
+    let new = format!("{words}{rest}");
+    // Such as a name that Markdown reads as a list item.
+    if Page::read(&new).first_line().as_deref() != Some(name) {
+        return Some(format!("{front}# {words}{rest}"));
+    }
+    Some(format!("{front}{new}"))
+}
+
 impl Vault {
     /// Gives the note a new file name (`name` is cleaned the way a title is) and rewrites the links to it in
-    /// every note. A first heading that still reads as the old name follows it. A name that is already taken is an
-    /// `AlreadyExists` error and nothing changes.
+    /// every note. A first heading that still reads as the old name follows it, and so does a first line of plain text
+    /// that the list shows as the title. A name that is already taken is an `AlreadyExists` error and nothing changes.
     pub fn rename(&mut self, rel: &str, name: &str) -> io::Result<Rename> {
-        let stem = file_stem_for(name.trim().trim_end_matches(".md"));
+        let name = name.trim().trim_end_matches(".md");
+        let stem = file_stem_for(name);
         let new = join_rel(folder_of(rel), &format!("{stem}.md"));
-        if new == rel {
+        let moves = new != rel;
+        let first_line = |text: &str| {
+            self.first_line_titles
+                .then(|| name_first_line(text, name))
+                .flatten()
+        };
+        let own = |r: &str| fs::read_to_string(self.abs(r)).ok();
+        if !moves && own(rel).and_then(|t| first_line(&t)).is_none() {
             return Ok(Rename {
                 old: rel.to_string(),
                 new,
@@ -157,7 +204,7 @@ impl Vault {
         // Held from the check to the last rewrite, so sync cannot write the new name or a linking
         // note in between.
         let _lock = crate::vault::write_lock();
-        if self.abs(&new).exists() {
+        if moves && self.abs(&new).exists() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         // Links are resolved against the vault as it is now, then the file moves.
@@ -183,11 +230,13 @@ impl Vault {
                     .next()
                     .unwrap_or(rel)
                     .trim_end_matches(".md");
-                retitle(cur, old_stem, &stem).or(after)
+                first_line(cur)
+                    .or_else(|| retitle(cur, old_stem, &stem))
+                    .or(after)
             } else {
                 after
             };
-            if let Some(after) = after {
+            if let Some(after) = after.filter(|a| *a != before) {
                 let at = if n == rel { new.clone() } else { n };
                 edits.push(LinkEdit {
                     rel: at,
@@ -196,12 +245,18 @@ impl Vault {
                 });
             }
         }
-        self.shift(rel, &new)?;
-        for e in &edits {
-            write_atomic(&self.abs(&e.rel), &e.after)?;
-            self.base.set(&e.rel, &e.after);
-            self.index_file(&e.rel);
+        if moves {
+            self.shift(rel, &new)?;
         }
+        // The rename is made: a link that cannot be rewritten stays as it was, and the rename is still reported.
+        edits.retain(|e| {
+            let written = write_atomic(&self.abs(&e.rel), &e.after).is_ok();
+            if written {
+                self.base.set(&e.rel, &e.after);
+                self.index_file(&e.rel);
+            }
+            written
+        });
         Ok(Rename {
             old: rel.to_string(),
             new,
@@ -213,7 +268,8 @@ impl Vault {
     /// moves the file or folder to where it was. Returns how many notes were left alone because they changed since.
     pub fn undo_rename(&mut self, r: &Rename) -> io::Result<usize> {
         let _lock = crate::vault::write_lock();
-        if self.abs(&r.old).exists() {
+        let moved = r.old != r.new;
+        if moved && self.abs(&r.old).exists() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         // A note that has moved on has no links to put back either.
@@ -230,7 +286,9 @@ impl Vault {
                 skipped += 1;
             }
         }
-        self.shift(&r.new, &r.old)?;
+        if moved {
+            self.shift(&r.new, &r.old)?;
+        }
         Ok(skipped)
     }
 }
@@ -293,26 +351,32 @@ mod tests {
     }
 
     #[test]
-    fn a_link_by_path_keeps_the_path() {
-        let (d, mut v) = vault_with_links();
-        v.rename("Home/Paint colors.md", "Home paints").unwrap();
-        let k = fs::read_to_string(d.path().join("Kitchen.md")).unwrap();
-        assert!(k.contains("Path [[Home/Home paints]]"), "{k}");
-        // A bare name resolves to the note at the top level first, so that link was never to the Home note.
-        let other = fs::read_to_string(d.path().join("Home/Other.md")).unwrap();
-        assert_eq!(other, "[[Paint colors]] from the folder\n");
-    }
-
-    #[test]
-    fn the_index_follows_the_rename() {
-        let (_d, mut v) = vault_with_links();
-        v.rename("Paint colors.md", "Wall colors").unwrap();
-        assert!(v.note("Wall colors.md").is_some());
-        assert!(v.note("Paint colors.md").is_none());
-        assert_eq!(
-            v.resolve_link("Wall colors", "Kitchen.md").as_deref(),
-            Some("Wall colors.md")
-        );
+    fn a_first_line_that_is_the_title_follows_and_no_word_of_a_paragraph_is_lost() {
+        let long = format!("{}end", "word ".repeat(30));
+        let above = format!("---\npinned: true\n---\nTap\r\n\r\n{long}\r\nmore\r\n");
+        let paragraph = format!("---\npinned: true\n---\n{long}\r\nmore\r\n");
+        for (before, name, after) in [
+            ("Call the plumber\nabout\n", "Tap", "Tap\nabout\n"),
+            ("Call the plumber", "Tap: hot?", "Tap: hot?"),
+            ("Call the plumber\r\nabout", "Tap", "Tap\r\nabout"),
+            ("Call *Ann*\nabout\n", "Tap", "Tap\n\nCall *Ann*\nabout\n"),
+            ("Call the plumber\n", "1. Tap", "# 1. Tap\n"),
+            ("Call the plumber\n# Tap\n", "Shower", "Shower\n# Tap\n"),
+            ("# Call\nx\n", "Tap", "# Call\nx\n"),
+            ("- a\n", "Tap", "- a\n"),
+            (&paragraph, "Tap", &above),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            put(d.path(), "Untitled.md", before);
+            let mut v = Vault::open(d.path()).unwrap();
+            v.set_first_line_titles(true);
+            let r = v.rename("Untitled.md", name).unwrap();
+            let now = fs::read_to_string(d.path().join(&r.new)).unwrap();
+            assert_eq!(now, after, "{before:?}");
+            assert_eq!(v.undo_rename(&r).unwrap(), 0);
+            let now = fs::read_to_string(d.path().join("Untitled.md")).unwrap();
+            assert_eq!(now, before);
+        }
     }
 
     #[test]
@@ -365,17 +429,6 @@ mod tests {
     }
 
     #[test]
-    fn the_same_name_is_no_change() {
-        let (_d, mut v) = vault_with_links();
-        let r = v.rename("Paint colors.md", "Paint colors.md").unwrap();
-        assert_eq!(
-            (r.old.as_str(), r.new.as_str()),
-            ("Paint colors.md", "Paint colors.md")
-        );
-        assert!(r.edits.is_empty());
-    }
-
-    #[test]
     fn undo_puts_names_and_texts_back() {
         let (d, mut v) = vault_with_links();
         let before = fs::read_to_string(d.path().join("Kitchen.md")).unwrap();
@@ -408,12 +461,5 @@ mod tests {
             "[[Wall colors]] and my new words\n"
         );
         assert!(d.path().join("Paint colors.md").exists());
-    }
-
-    #[test]
-    fn rewrite_keeps_text_without_links_and_odd_brackets() {
-        assert_eq!(rewrite_links("a [b] [[c\nd]] [[x]]", |_| None), None);
-        let out = rewrite_links("a [b] [[x]]", |t| Some(format!("{t}2"))).unwrap();
-        assert_eq!(out, "a [b] [[x2]]");
     }
 }

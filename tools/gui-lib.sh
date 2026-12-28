@@ -29,9 +29,11 @@ gui_init() {
     [ "$theme" = dark ] && echo -n true > "$HOME_DIR/.config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark" \
         || echo -n false > "$HOME_DIR/.config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark"
     # The first-run offer of the Quick Note key is answered unless OFFER=1.
-    local app_conf=$HOME_DIR/.config/cosmic/io.github.prestonbrown.cosmic_ext_jotmark/v1
+    local app_conf=$HOME_DIR/.config/cosmic/dev.kuiperbelt.Jotmark/v1
     mkdir -p "$app_conf"
     [ "${OFFER:-0}" = 1 ] || echo -n true > "$app_conf/quick_note_key_answered"
+    # NEW_EDITOR=0 runs any of the scripts with the old editor.
+    echo -n "$([ "${NEW_EDITOR:-1}" = 1 ] && echo true || echo false)" > "$app_conf/new_editor"
     "$GUI_HERE/make-demo-vault.sh" "$VAULT"
     vdesk start "$size" > /dev/null
     VD_UP=1
@@ -64,6 +66,9 @@ wait_for() {
     done
     return 1
 }
+
+# by_editor OLD NEW: the one for the editor that is in use, such as the place of a line in the note.
+by_editor() { [ "${NEW_EDITOR:-1}" = 1 ] && echo "$2" || echo "$1"; }
 
 shot() { vdesk shot "$1" > /dev/null; }
 keys() { vdesk key "$@" > /dev/null; sleep 0.3; }

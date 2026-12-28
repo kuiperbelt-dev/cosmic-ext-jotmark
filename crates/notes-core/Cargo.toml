@@ -6,6 +6,7 @@ license = "GPL-3.0-or-later"
 description = "A folder of Markdown files as a notes vault"
 
 [dependencies]
+markdown-text = { path = "../../vendor/markdown-text" }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 notify = { version = "8", default-features = false }
 serde_json = "1"

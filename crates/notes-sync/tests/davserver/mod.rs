@@ -13,7 +13,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -23,10 +23,6 @@ pub struct DavServer {
     pub port: u16,
     pub root: PathBuf,
     pub offline: Arc<AtomicBool>,
-    /// Requests served, for tests that count round trips.
-    pub requests: Arc<AtomicUsize>,
-    /// Drops the connection of the request this many requests from now (counting down to 0).
-    pub drop_in: Arc<AtomicUsize>,
     pub odd: Arc<Odd>,
     auth: Arc<Mutex<String>>,
 }
@@ -36,21 +32,10 @@ pub struct DavServer {
 pub struct Odd {
     /// Carries out writes whatever their `If-Match` or `If-None-Match` say (rclone 1.60 does).
     pub ignore_conditions: AtomicBool,
-    /// Writes hrefs under this path instead of the one asked for, as a reverse proxy that maps
-    /// `/dav/` to another backend path does.
-    pub href_prefix: Mutex<Option<String>>,
-    /// `PUT`s to this path get this status.
-    pub refuse_put: Mutex<Option<(String, u16)>>,
-    /// `GET` replies carry no ETag.
-    pub no_get_etag: AtomicBool,
-    /// Before the next depth-0 `PROPFIND` of this path, the file gets this content, as another
-    /// device's write landing just then.
-    pub write_before_propfind: Mutex<Option<(String, Vec<u8>)>>,
-    /// In the reply that lists this path from its folder, the entry is refused: its properties
-    /// with 403 (`Props`), or the whole entry with a 403 status and no properties (`Entry`).
-    pub refuse_entry: Mutex<Option<(String, Refused)>>,
-    /// `GET` replies carry the ETag changed this way, as compressing proxies do.
-    pub get_etag: Mutex<Option<GetEtag>>,
+    /// In the reply that lists this path from its folder, the entry's properties are refused (403).
+    pub refuse_entry: Mutex<Option<String>>,
+    /// `GET` replies mark the ETag `-gzip`, as Apache with mod_deflate does.
+    pub gzip_etag: AtomicBool,
     /// `MOVE` is not allowed (405).
     pub no_move: AtomicBool,
     /// A `MOVE` to a folder that is not there gets 403, as Go's x/net/webdav (rclone) answers.
@@ -68,32 +53,12 @@ pub struct Odd {
     /// Nextcloud's local storage: a file's ETag stays as it is for every write within the same
     /// second.
     pub etag_by_second: AtomicBool,
-    /// Every request gets this status and body: Nextcloud in maintenance mode (503) or after too
-    /// many wrong passwords (429).
-    pub closed: Mutex<Option<(u16, String)>>,
     /// Serves the folder as Nextcloud does: the account `kit`'s files under
     /// `/remote.php/dav/files/kit/`, who signed in under `/remote.php/dav/`, and web pages that
     /// answer 405 everywhere else.
     pub nextcloud: AtomicBool,
-    /// Seconds the `Date` header is ahead of the clock that stamps the files, as behind a proxy
-    /// on another machine; `i64::MIN` leaves the header out.
-    pub date_skew: AtomicI64,
     /// Every `GET` is redirected here.
     pub redirect_get: Mutex<Option<String>>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refused {
-    Props,
-    Entry,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GetEtag {
-    /// `"abc"` becomes `"abc-gzip"` (Apache with mod_deflate).
-    Gzip,
-    /// `"abc"` becomes `W/"abc"` (nginx gzip).
-    Weak,
 }
 
 const PREFIX: &str = "/dav/";
@@ -111,16 +76,12 @@ impl DavServer {
         let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let offline = Arc::new(AtomicBool::new(false));
-        let requests = Arc::new(AtomicUsize::new(0));
-        let drop_in = Arc::new(AtomicUsize::new(usize::MAX));
         let odd = Arc::new(Odd::default());
         let auth = Arc::new(Mutex::new(basic(user, password)));
         let ctx = Arc::new(Ctx {
             root: root.to_path_buf(),
             auth: auth.clone(),
             offline: offline.clone(),
-            requests: requests.clone(),
-            drop_in: drop_in.clone(),
             odd: odd.clone(),
         });
         thread::spawn(move || {
@@ -133,8 +94,6 @@ impl DavServer {
             port,
             root: root.to_path_buf(),
             offline,
-            requests,
-            drop_in,
             odd,
             auth,
         }
@@ -152,15 +111,6 @@ impl DavServer {
     pub fn set_offline(&self, off: bool) {
         self.offline.store(off, Ordering::SeqCst);
     }
-
-    /// The `n`th request from now (0 = the next) gets its connection dropped without a reply.
-    pub fn drop_request(&self, n: usize) {
-        self.drop_in.store(n, Ordering::SeqCst);
-    }
-
-    pub fn clear_drop(&self) {
-        self.drop_in.store(usize::MAX, Ordering::SeqCst);
-    }
 }
 
 fn basic(user: &str, password: &str) -> String {
@@ -172,8 +122,6 @@ struct Ctx {
     root: PathBuf,
     auth: Arc<Mutex<String>>,
     offline: Arc<AtomicBool>,
-    requests: Arc<AtomicUsize>,
-    drop_in: Arc<AtomicUsize>,
     odd: Arc<Odd>,
 }
 
@@ -252,15 +200,6 @@ fn serve(stream: TcpStream, ctx: &Ctx) {
             return;
         }
         let Some(req) = read_req(&mut r) else { return };
-        ctx.requests.fetch_add(1, Ordering::SeqCst);
-        let n = ctx.drop_in.load(Ordering::SeqCst);
-        if n != usize::MAX {
-            ctx.drop_in.store(n.saturating_sub(1), Ordering::SeqCst);
-            if n == 0 {
-                ctx.drop_in.store(usize::MAX, Ordering::SeqCst);
-                return;
-            }
-        }
         if ctx.offline.load(Ordering::SeqCst) {
             return;
         }
@@ -383,9 +322,6 @@ fn handle(ctx: &Ctx, req: &Req) -> Reply {
             Vec::new(),
         );
     }
-    if let Some((status, body)) = ctx.odd.closed.lock().unwrap().clone() {
-        return (status, Vec::new(), body.into_bytes());
-    }
     if req.method == "GET"
         && let Some(to) = ctx.odd.redirect_get.lock().unwrap().clone()
     {
@@ -414,13 +350,6 @@ fn handle(ctx: &Ctx, req: &Req) -> Reply {
         let to = format!("{PREFIX}{}/", encode(&rel));
         return (301, vec![("Location".into(), to)], Vec::new());
     }
-    if req.method == "PROPFIND" && req.headers.get("depth").map(String::as_str) == Some("0") {
-        let mut w = ctx.odd.write_before_propfind.lock().unwrap();
-        if w.as_ref().is_some_and(|(p, _)| *p == rel) {
-            let (_, data) = w.take().unwrap();
-            fs::write(&path, data).unwrap();
-        }
-    }
     let young = |p: &Path| {
         apache
             && fs::metadata(p)
@@ -445,13 +374,6 @@ fn handle(ctx: &Ctx, req: &Req) -> Reply {
         Some(v) if v == "*" => ignore || current.is_none(),
         _ => true,
     };
-    let href_prefix = ctx
-        .odd
-        .href_prefix
-        .lock()
-        .unwrap()
-        .clone()
-        .unwrap_or_else(|| prefix.to_string());
     match req.method.as_str() {
         "PROPFIND" => {
             let Ok(m) = fs::metadata(&path) else {
@@ -479,7 +401,7 @@ fn handle(ctx: &Ctx, req: &Req) -> Reply {
             for (r, p) in items {
                 let dir = p.is_dir();
                 let href = format!(
-                    "{href_prefix}{}{}",
+                    "{prefix}{}{}",
                     encode(&r),
                     if dir && !r.is_empty() { "/" } else { "" }
                 );
@@ -496,19 +418,11 @@ fn handle(ctx: &Ctx, req: &Req) -> Reply {
                 } else {
                     "<d:resourcetype/>"
                 };
-                match &refused {
-                    Some((path, how)) if *path == r && r != rel => {
-                        xml.push_str(&match how {
-                            Refused::Props => format!(
-                                "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:getetag/><d:resourcetype/></d:prop><d:status>HTTP/1.1 403 Forbidden</d:status></d:propstat></d:response>"
-                            ),
-                            Refused::Entry => format!(
-                                "<d:response><d:href>{href}</d:href><d:status>HTTP/1.1 403 Forbidden</d:status></d:response>"
-                            ),
-                        });
-                        continue;
-                    }
-                    _ => {}
+                if refused.as_ref() == Some(&r) && r != rel {
+                    xml.push_str(&format!(
+                        "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:getetag/><d:resourcetype/></d:prop><d:status>HTTP/1.1 403 Forbidden</d:status></d:propstat></d:response>"
+                    ));
+                    continue;
                 }
                 let modified = fs::metadata(&p)
                     .and_then(|m| m.modified())
@@ -521,36 +435,22 @@ fn handle(ctx: &Ctx, req: &Req) -> Reply {
             }
             xml.push_str("</d:multistatus>");
             let mut headers = vec![("Content-Type".into(), "application/xml".into())];
-            let skew = ctx.odd.date_skew.load(Ordering::SeqCst);
-            if skew != i64::MIN {
-                let now = std::time::SystemTime::now();
-                let by = std::time::Duration::from_secs(skew.unsigned_abs());
-                let date = if skew < 0 { now - by } else { now + by };
-                headers.push(("Date".into(), http_date(date)));
-            }
+            headers.push(("Date".into(), http_date(std::time::SystemTime::now())));
             (207, headers, xml.into_bytes())
         }
         "GET" => match fs::read(&path) {
-            Ok(_) if ctx.odd.no_get_etag.load(Ordering::SeqCst) && path.is_file() => {
-                (200, Vec::new(), fs::read(&path).unwrap())
-            }
             Ok(data) if path.is_file() => {
                 let e = current.unwrap_or_default();
-                let e = match *ctx.odd.get_etag.lock().unwrap() {
-                    Some(GetEtag::Gzip) => format!("{}-gzip\"", e.trim_end_matches('"')),
-                    Some(GetEtag::Weak) => format!("W/{e}"),
-                    None => e,
+                let e = if ctx.odd.gzip_etag.load(Ordering::SeqCst) {
+                    format!("{}-gzip\"", e.trim_end_matches('"'))
+                } else {
+                    e
                 };
                 (200, vec![("ETag".into(), e)], data)
             }
             _ => plain(404),
         },
         "PUT" => {
-            if let Some((p, status)) = ctx.odd.refuse_put.lock().unwrap().clone()
-                && p == rel
-            {
-                return plain(status);
-            }
             if !if_match_ok || !if_none_ok {
                 return plain(412);
             }

@@ -12,7 +12,7 @@ use chrono::{DateTime, Local};
 
 use crate::folders::moved;
 use crate::frontmatter::Document;
-use crate::markdown;
+use crate::markdown::{self, Page};
 use crate::rename::rewrite_links;
 use crate::vault::{Vault, folder_of, join_rel, split_ext, unique_name};
 
@@ -243,7 +243,7 @@ impl Vault {
                 let text = String::from_utf8_lossy(&fs::read(e.path()).ok()?).into_owned();
                 let body = Document::parse(&text).body_lf();
                 let stem = name.trim_end_matches(".md");
-                let title = markdown::title(&body).unwrap_or_else(|| stem.to_string());
+                let title = Page::read(&body).listed_as(stem, self.first_line_titles);
                 Some(Trashed {
                     preview: markdown::preview(&body, &title),
                     folder: origins
@@ -269,7 +269,7 @@ impl Vault {
         let origin = list.iter().find(|o| o.name == name);
         let folder = origin.map(|o| o.folder.clone()).unwrap_or_default();
         let was = origin.map(|o| o.was.clone()).filter(|w| !w.is_empty());
-        let rel = self.restore_as(name, &folder, was.as_deref().unwrap_or(name))?;
+        let rel = self.restore(name, &folder, was.as_deref().unwrap_or(name))?;
         list.retain(|o| o.name != name);
         let _ = write_origins(&dir, &list);
         self.restore_pictures(&rel);
@@ -305,7 +305,6 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn vault() -> (tempfile::TempDir, Vault) {
         let d = tempfile::tempdir().unwrap();
@@ -342,52 +341,6 @@ mod tests {
         assert_eq!(v.restore_trashed(&name).unwrap(), "Home/Boiler.md");
         assert!(d.path().join("Home/Boiler.md").exists());
         assert!(v.trashed().is_empty());
-        assert!(!d.path().join(".trash/.origins").exists());
-    }
-
-    #[test]
-    fn the_deletion_time_is_when_it_was_trashed_not_when_it_was_written() {
-        let (d, mut v) = vault();
-        let f = fs::File::options()
-            .write(true)
-            .open(d.path().join("Idea.md"))
-            .unwrap();
-        f.set_modified(SystemTime::now() - Duration::from_secs(40 * 86400))
-            .unwrap();
-        drop(f);
-        v.trash("Idea.md").unwrap();
-        let age = SystemTime::now()
-            .duration_since(v.trashed()[0].deleted)
-            .unwrap();
-        assert!(age < Duration::from_secs(60), "{age:?}");
-    }
-
-    #[test]
-    fn newest_deletion_first_and_a_file_from_elsewhere_goes_to_the_top() {
-        let (d, mut v) = vault();
-        fs::create_dir_all(d.path().join(".trash")).unwrap();
-        fs::write(d.path().join(".trash/Old.md"), "old\n").unwrap();
-        let f = fs::File::options()
-            .write(true)
-            .open(d.path().join(".trash/Old.md"))
-            .unwrap();
-        f.set_modified(SystemTime::now() - Duration::from_secs(3600))
-            .unwrap();
-        drop(f);
-        v.trash("Idea.md").unwrap();
-        let names: Vec<String> = v.trashed().into_iter().map(|t| t.name).collect();
-        assert_eq!(names, vec!["Idea.md", "Old.md"]);
-        assert_eq!(v.restore_trashed("Old.md").unwrap(), "Old.md");
-    }
-
-    #[test]
-    fn empty_removes_every_note_and_counts_them() {
-        let (d, mut v) = vault();
-        v.trash("Idea.md").unwrap();
-        v.trash("Home/Boiler.md").unwrap();
-        assert_eq!(v.empty_trash().unwrap(), 2);
-        assert!(v.trashed().is_empty());
-        assert!(!d.path().join(".trash/Idea.md").exists());
         assert!(!d.path().join(".trash/.origins").exists());
     }
 

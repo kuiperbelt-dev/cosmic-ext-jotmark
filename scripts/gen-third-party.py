@@ -21,7 +21,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUT = os.path.join(ROOT, "THIRD-PARTY-LICENSES.md")
 LICENSE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|UNLICENSE|NOTICE)", re.I)
-OWN_CRATES = {"cosmic-ext-jotmark", "cosmic-shortcuts", "notes-core", "notes-sync"}
+OWN_CRATES = {"cosmic-ext-jotmark", "cosmic-ext-parts", "cosmic-ext-new-id", "cosmic-shortcuts", "cosmic-ext-markdown", "markdown-text", "notes-core", "notes-sync"}
 
 # Licenses whose terms allow linking into a GPL-3.0-or-later program. Permissive ones
 # need only their notice kept; MPL-2.0 files stay under MPL-2.0 (no changes are made to
@@ -185,7 +185,8 @@ def render():
            "Jotmark itself is GPL-3.0-or-later. The icons in `res/` were drawn for Jotmark. "
            "`iced_graphics` is built from `vendor/iced_graphics`, a copy of the crate from "
            "libcosmic's iced fork with a small change to `src/damage.rs` (see `vendor/iced_graphics/PATCH.md`); "
-           "it is MIT, and its text and the Fira Sans font license are listed below.\n",
+           "it is MIT, and its text and the Fira Sans font license are listed below. `smithay-clipboard` is built "
+           "from `vendor/smithay-clipboard`, a copy with a small change (see its `PATCH.md`), also MIT.\n",
            *gpl_only_note(rows),
            "Fonts built into the program: Open Sans and Noto Sans Mono (license texts under `libcosmic`), Cantarell "
            "(under `sctk-adwaita`) and Iced-Icons (under `iced_graphics`).\n",

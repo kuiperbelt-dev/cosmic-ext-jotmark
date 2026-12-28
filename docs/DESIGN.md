@@ -9,6 +9,8 @@ How Jotmark stores, searches, syncs, edits and imports notes.
 - **Frontmatter** is kept as raw lines. The app reads `pinned` and `tags`; setting `pinned` edits or adds that one
   line, and clearing it removes the line (and the fences, if nothing else is left). Every other key, comment, order
   and line ending comes back unchanged.
+  Lines between two `---` at the top are frontmatter only if they look like it (`looks_like_front`): keys, their
+  indented lines and lists, comments and blank lines. Otherwise they are text between two rules, and part of the body.
 - **Writes** go to a hidden temporary file in the same folder, then rename over the target.
 - **Deleting** moves the file to `.trash/` in the vault, which is Obsidian's own trash folder. A deleted folder's
   notes go there one by one and its other files into a folder of its name; `.trash/.origins` records where each came
@@ -17,13 +19,114 @@ How Jotmark stores, searches, syncs, edits and imports notes.
   rewritten.
 - **Title** is the first `# ` heading outside code, else the file name. A note the app created is named `Untitled`;
   once it has a title the file is renamed after it, once. A note that was named by someone is never renamed.
+  A note made with New in this run is also named after a first line of plain text, with either editor
+  (`Desk::made`, `Vault::name_after_title`). That happens when the line is finished (another line follows it) or the
+  note is left (`App::name_left`), and the same goes for a heading in such a note. Until then it is saved as
+  `Untitled`. `Untitled` files from before wait for a heading. Links are not rewritten.
+  With the new editor on, a first line of plain text is the title in the list, in search and in Recently deleted,
+  also without a `#` (`Page::listed_as`). It has to be the very first line below the frontmatter, and no list item,
+  check box, quote, table, picture or rule. The new editor draws that line as a title
+  (`first_line_is_title`). The setting changes no file and not where a link leads.
+- **Links to notes** (`Vault::resolve_link`) lead, in any case, to the note with that path below the folder of notes,
+  else to one with that file name or that `# ` heading. Neither of the two goes before the other: a note in the folder
+  of the linking note wins, then the first by path. Only a link that would lead nowhere goes by a first line of plain
+  text, in the same way, and by no first line that has a link to a note itself. The `[[` list offers the titles that
+  the note list shows. It writes the title, or the file name or path when the title has signs that end a link, is
+  longer than 100 characters, or leads to another note (`Vault::link_to`).
+- **Rename** changes the file's name and every link to the note. Where the list shows a first line of plain text, the
+  dialog has that line, and the line becomes the new name (`Vault::name_to_edit`, `rename::name_first_line`). A line
+  with links or looks, or longer than 100 characters, stays, and the name gets a line above it. A `# ` heading follows
+  when it reads as the file's old name.
+- **Empty notes.** A note that was made in this run and never held text goes when it is left. One that was emptied, or
+  that was empty before, stays in the list (`Desk::never_written`).
 - **Preview** is the first line of text after the title, with the Markdown syntax removed.
+
+## Reading Markdown
+
+One reader, `vendor/markdown-text`: the text half of the editor component `cosmic-ext-markdown`, without window code.
+`notes_core::reading` is the only module that asks it, so the list, the search, the tags, the links and the drawn note
+agree with an editor made from the same component. Both copies in `vendor/` are written by the component's
+`tools/copy-to.sh` and never edited; `tools/copy-to.sh APP --check` tells whether they still match. An editor has to use
+`reading::SYNTAX`.
+
+Reading never writes. Only a rename, a move, a merge and what the user does to a note change its file.
+
+| What | Where | Reads |
+|---|---|---|
+| Title, preview, checklist count, `#tags` | `markdown::Page`, called by `vault`, `trash`, `quick`, `keep` | lines and pieces |
+| Search | `Vault::search` | the text as written, and `Page::parted_words` for words that Markdown splits (`foo\_bar`) |
+| Line under a search result | `vault::snippet` | `Page::plain_lines` |
+| Rename and move of notes, folders and pictures, pictures of restored notes | `rename::rewrite_links` | places of links and pictures; the frontmatter line by line |
+| Title that follows a rename | `rename::retitle`, `rename::name_first_line` | the first heading, or the first line |
+| Drawn note, deleted notes, conflicts | `blocks::blocks`, `blocks::inline`, drawn by `src/rich.rs` | lines and pieces |
+| Pictures of the open note | `blocks::Block::Image` in `src/app/images.rs` | whole lines |
+| Colors of the Markdown view | `markdown::spans` through `src/highlight.rs` | one line, and the open code fence |
+| Checklist keys, Enter in a list | `markdown::toggle_check`, `toggle_checklist`, `continue_list` in `src/app.rs`, `src/editing.rs`, `src/quick.rs` | one list item |
+| "Merged: ..." lines, boxes in a merge | `markdown::plain`, `checklist_parts` in `notes-sync/src/merge.rs` | one line |
+| `[[` list | `links::open_link_query` in `src/app/ops.rs` | what stands before the caret |
+
+The command line and the server side of sync read no Markdown.
+
+Keep import writes text so that it looks as it did in Keep: `reading::as_text` puts a backslash before each sign that
+would be a mark, and `as_text_line` also before one that would begin a heading, quote, rule, code or table. Web
+addresses, links, `#tags` and list items stay what they are. The new name in a heading goes through `as_text` too.
+
+A file path (`C:\` or `\\server`, up to the next space) keeps its backslashes on show. `as_text` leaves it as it is unless
+a sign in it would be a mark: then it is written so that it is no path and looks the same, `C:\a\(*b*)` as
+`C\:\a\\(\*b\*)`.
+
+Jotmark's own, unknown to the component:
+
+- **Pictures.** `![[a.png]]`, `![[a.png|300]]`, `![words](a.png)` and `![](a.png)`. A line of its own is drawn; in the
+  list a picture is its name or its words. In the middle of a line the drawn note shows what the editor shows.
+
+## The open note's text
+
+`text::NoteText` is what the app asks of an open note: text, caret, undo, a change from outside, links and pictures.
+Two editors are under it: `TwoPage`, the drawn note with a source view beside it, and `OnePage`, the component
+`cosmic-ext-markdown`, chosen by **Settings > Editor > New editor** (`new_editor`, on by default).
+
+The new editor has two views, both in the View menu: Formatted, the default, where no Markdown sign is on show, and
+Markdown (Ctrl+Shift+M), the exact text. The component's option to show signs beside the caret stays off. Where signs are
+hidden, the start of a line is before its first letter and not at byte 0 (`starts_line`, `src/text/one_page.rs`), and
+the caret is only where it is seen.
+
+- `App::change` is the one way to edit: it marks the note and schedules the save. Saving, held text, history, merging
+  and sync do not know which editor is up.
+- The new editor holds the bytes of the body as they are in the file, line endings too. Opening a note never writes it.
+- Every note keeps its scroll place while the app runs, and opens at its top the first time. With the new editor it keeps
+  its caret too, and the last 20 notes that were open their undo (`Desk`). A note that
+  comes back is compared with its file first, and a changed file is taken in as one step.
+- Switching the setting carries over unsaved text. The steps of undo stay behind.
+- A note that was only opened has no place to write yet: with the new editor a paste, a picture or a drop beside
+  the text becomes a paragraph at its end, and commands go to its end. A click, a key or the keyboard in the text makes
+  a place.
+- Enter does not part a picture or a link that is on show as text: the line ends behind it, in both editors
+  (`links::place_for_enter`). The names for `[[` are offered to someone who types or asks for them, never to a caret
+  that comes along.
+- The keyboard goes back to the list, the note or the search field it was in after Pin, Settings and the entries of
+  the menu (`Keyboard`, `src/app/dialogs.rs`). Only what the person does moves it: not a toast that goes, a finished sync
+  or import, or a changed file. While a dialog, the drawer, the tags or a folder's name field is open, or the search box
+  has the keyboard, it stays. Edit > Select all is there only while the person is in the text.
+- `src/app/page.rs` handles the editor's messages, `src/page_view.rs` draws its bar, menus and dialog.
+- Links open for `http` and `https`, with the new editor also `mailto` and `tel` (`address::to_open`). Of a
+  `mailto` address only `to`, `cc`, `bcc`, `subject` and `body` are handed on, never files to attach.
+
+The rows of the note list are built and laid out only when something they show has changed (`src/kept.rs`,
+`App::list_key`), so a letter costs the same with one note and with thousands. A row that shows something new needs it
+in `list_key`. The rows come in stretches of 50; one out of view is not asked about frames and keys.
+
+`src/app/random_tests.rs` writes at random through `App::update` with both editors, with refused saves, outside
+changes and switching, and compares files and screen (`JOTMARK_ROUNDS=N` for more). The window checks in `tools/` run
+with the new editor, and with the old one when `NEW_EDITOR=0` is set; the unit tests
+likewise with `JOTMARK_TEST_EDITOR=old`. `tools/e2e-page.sh` is its own check, `tools/measure-page.sh` measures.
 
 ## Index and search
 
 `notes_core::Vault` keeps every note's fields and text in memory. Search matches every word of the query in the
-title or the text, case-insensitively, title matches first, then newest first. There is no full-text index; at the
-size of a folder of notes the scan takes microseconds.
+title or the text, case-insensitively, title matches first, then newest first. There is no full-text index: with 5,000
+notes a search takes about 1 ms, or about 20 ms when every note is a result (`cargo run --release -p notes-core
+--example speed`).
 
 ## Outside edits
 
@@ -66,7 +169,11 @@ A file missing from one side counts as deleted only when the run can trust that 
   than 25, a side that lost every file, or a subfolder that lost all of two or more files, stop the run before it
   changes anything. Deletions in the last 24 hours count with the run's own, so a slow leak asks too. The user sees
   the list and picks Keep files (each goes back to the side that lost it) or Delete files (exactly those; the 24-hour
-  count starts again). A rename or move does not count. A file renamed here that the server still has
+  count starts again). A rename or move does not count. Neither does an `Untitled` note that the app has named once it
+  had a title, often with more words in it by then: a new file in the same folder begins with the text last synced for
+  the `Untitled` one, and each file stands for one note (`safety::named`). A note that was empty or shorter than 10
+  characters at the last sync can begin like any other, so at most 5 of those in 24 hours are taken for named on each
+  side; the others count as deletions. A file renamed here that the server still has
   unchanged pairs with a new file of the same content, and the server's is moved. Where the choice matters, because an
   edit would follow it (the server's copy was edited, or the move was made on the server), a pair is taken only if
   neither file could be any other of that name and content; where several could, and for blank files, the folder's
@@ -110,8 +217,6 @@ What servers do differently:
 - **Apache checks a condition when a write starts, not when it lands.** Two devices writing one note in the same
   instant both succeed, and the later one stands. No client can see this.
 
-`tools/real-servers.sh` runs two devices against rclone, Apache, or a server of your own.
-
 A merge or conflict writes in three places (local file, server, database). It is journaled first, and the next run
 finishes or drops it; a test stops a run after every single write and checks nothing is lost or doubled. Changes
 waiting to upload are the difference between the folder and the database, so they survive a restart.
@@ -123,7 +228,9 @@ The password is in the Secret Service (`oo7`), filed under the app id and an acc
 user; the settings hold only the address, user and folder. The engine runs on a worker thread after each save (2 s
 later) and every 30 s; the window keeps only what the last run reported.
 
-## Editor
+## The old editor
+
+This is the editor of a note when **New editor** is off, and of Quick Note.
 
 A note opens in the rich view (`src/rich.rs`, built from `notes_core::blocks`): drawn checkboxes, tables, pictures and
 links. Text is typed in the Markdown view (Ctrl+Shift+M), since the text editor cannot hide characters or vary the font
@@ -135,6 +242,20 @@ the monospace font, checked items dimmed. The frontmatter is not shown; it stays
 back around the editor text. Enter continues a list or checklist item and ends the list on an empty item.
 Ctrl+Shift+L turns a line into a checklist item and back; Ctrl+Enter checks and unchecks the item under the cursor.
 Typing pauses for a second, then the note saves; switching notes, quitting and closing the window save at once.
+
+## Pasting
+
+Text on the clipboard wins over a picture of it, wherever text can be written. The rich view of the earlier editor
+takes only pictures.
+
+- **A late paste** (`src/app/landing.rs`, `src/pending.rs`) goes where it was asked for when the text is unchanged since,
+  and before what was typed right there. After any other change it goes to the caret and replaces nothing. It never goes
+  into another note; a message says so.
+- **The clipboard's owner may never answer.** It is another program. The clipboard is read only for a paste, away
+  from the window's thread (`src/clip_read.rs`). Such a read gives up after ten seconds without a new byte, and a
+  message says that nothing was pasted. A read on the window's thread (Ctrl+Shift+V, the toolkit's text fields) gives up
+  after a second in all. The clipboard library is patched for that
+  (`vendor/smithay-clipboard/PATCH.md`).
 
 ## Quick Note
 
@@ -149,5 +270,13 @@ either window opens on that folder.
 `notes_core::keep` reads a Takeout zip or folder. Entry names are never used as paths to write to; names that leave
 the archive and links are refused; files, sizes and totals are bounded. Each note carries `keep: <creation time>` in
 its frontmatter, and an identity found anywhere in the vault, Recently deleted included, is not imported again.
+Words come from `textContent` only. `textContentHtml`, read by a small reader in `keep/format.rs`, says which are bold,
+italic or struck, and is dropped when its words differ. A mark is written only if `reading` then reads it as a mark and
+everything else as before; otherwise that stretch stays plain.
+
+`keep::find` looks in the download folder for the newest `takeout-*.zip` with a Keep note in it, and says so instead when its name is one part of several. The window asks it off
+the UI thread while the dialog waits for an export, and imports nothing until a press.
+
+`keep::Options` says what of an export is imported; `preview` and `import` take it, so both decide alike.
 A note found in two exports side by side is taken once, as last edited. A note whose picture the notes folder refuses
 is left out whole, so a later import can bring both.

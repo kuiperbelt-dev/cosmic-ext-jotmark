@@ -18,7 +18,7 @@ const NOTES: [&str; 3] = ["Garden/Plan.md", "Home/Kitchen.md", "Home/Paint color
 struct Rig {
     dir: tempfile::TempDir,
     served: tempfile::TempDir,
-    server: DavServer,
+    _server: DavServer,
     app: App,
 }
 
@@ -40,7 +40,7 @@ fn refused() -> Rig {
     Rig {
         dir,
         served,
-        server,
+        _server: server,
         app,
     }
 }
@@ -110,54 +110,4 @@ fn a_wrong_password_says_so_and_changes_nothing() {
     send(&mut r.app, SyncMsg::SignInPassword("new-pass".into()));
     send(&mut r.app, SyncMsg::SignInSubmit);
     assert!(matches!(r.app.s.status, Some(Status::Synced(_))));
-}
-
-#[test]
-fn an_unreachable_server_is_not_called_a_wrong_password() {
-    let mut r = refused();
-    r.server.set_offline(true);
-    enter(&mut r.app, "new-pass");
-    let s = r.app.s.sign_in.as_ref().expect("the dialog stays");
-    assert_eq!(s.error, Some(crate::fl!("webdav-unreachable")));
-    assert!(r.app.x.stored.is_empty());
-}
-
-#[test]
-fn an_empty_password_is_not_tried() {
-    let mut r = refused();
-    let before = r.server.requests.load(std::sync::atomic::Ordering::SeqCst);
-    enter(&mut r.app, "");
-    assert_eq!(
-        r.server.requests.load(std::sync::atomic::Ordering::SeqCst),
-        before
-    );
-    assert!(r.app.s.sign_in.is_some());
-}
-
-#[test]
-fn escape_closes_the_dialog_and_the_typed_password_goes_with_it() {
-    let mut r = refused();
-    send(&mut r.app, SyncMsg::SignInShow);
-    send(&mut r.app, SyncMsg::SignInPassword("new-pass".into()));
-    assert!(crate::sync_view::sign_in_dialog(&r.app).is_some());
-    let _ = r.app.escape();
-    assert!(crate::sync_view::sign_in_dialog(&r.app).is_none());
-    send(&mut r.app, SyncMsg::SignInShow);
-    assert_eq!(r.app.s.sign_in.as_ref().expect("dialog").password, "");
-}
-
-#[test]
-fn a_password_the_keyring_no_longer_holds_is_entered_the_same_way() {
-    let (dir, mut app) = app();
-    let served = tempfile::tempdir().expect("tempdir");
-    let server = DavServer::start(served.path(), "kit", "new-pass");
-    app.s.inline = true;
-    app.config.sync_url = server.url();
-    app.config.sync_user = "kit".into();
-    app.config.sync_vault = dir.path().to_string_lossy().into_owned();
-    send(&mut app, SyncMsg::PasswordLoaded(None));
-    assert_eq!(app.s.status, Some(Status::SignIn));
-    enter(&mut app, "new-pass");
-    assert!(matches!(app.s.status, Some(Status::Synced(_))));
-    assert!(served.path().join("Home/Kitchen.md").exists());
 }

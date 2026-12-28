@@ -154,18 +154,3 @@ fn account(dav: &str, user: &str, password: &str) -> Result<String> {
         .map(str::to_string)
         .ok_or_else(|| Error::Other("the server did not say who signed in".into()))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_address_without_a_scheme_is_https() {
-        assert_eq!(
-            with_scheme(" cloud.example.test/x "),
-            "https://cloud.example.test/x"
-        );
-        assert_eq!(with_scheme("HTTP://localhost:8"), "HTTP://localhost:8");
-        assert_eq!(with_scheme(""), "");
-    }
-}

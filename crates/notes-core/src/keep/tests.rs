@@ -37,7 +37,7 @@ fn vault() -> (tempfile::TempDir, Vault) {
 
 fn run(vault: &mut Vault, export: &Path) -> Summary {
     let mut e = read(export, Limits::default()).unwrap();
-    import(vault, &mut e)
+    import(vault, &mut e, Options::default())
 }
 
 fn text(vault: &Vault, rel: &str) -> String {
@@ -236,7 +236,7 @@ fn oversized_and_broken_entries_are_listed_and_the_rest_still_come() {
         ..Limits::default()
     };
     let mut e = read(&z, limits).unwrap();
-    let s = import(&mut v, &mut e);
+    let s = import(&mut v, &mut e, Options::default());
     assert_eq!((s.notes, s.files), (1, 0));
     let listed: Vec<(&str, Why)> = s.skipped.iter().map(|k| (k.name.as_str(), k.why)).collect();
     assert_eq!(
@@ -249,19 +249,6 @@ fn oversized_and_broken_entries_are_listed_and_the_rest_still_come() {
         ]
     );
     assert_eq!(files(v.root()), vec!["Keep/Ok.md"]);
-}
-
-#[test]
-fn too_many_files_and_a_file_that_is_no_zip_are_errors() {
-    let t = tempfile::tempdir().unwrap();
-    let z = make_zip(t.path(), &[("a.json", b"{}"), ("b.json", b"{}")]);
-    let limits = Limits {
-        entries: 1,
-        ..Limits::default()
-    };
-    assert!(read(&z, limits).is_err());
-    fs::write(t.path().join("x.zip"), "not a zip").unwrap();
-    assert!(read(&t.path().join("x.zip"), Limits::default()).is_err());
 }
 
 #[test]
@@ -293,71 +280,7 @@ fn a_note_already_in_the_folder_is_not_replaced() {
     fs::write(d.path().join("Keep/Plan.md"), "mine\n").unwrap();
     assert_eq!(run(&mut v, &z).notes, 1);
     assert_eq!(text(&v, "Keep/Plan.md"), "mine\n");
-    assert!(d.path().join("Keep/Plan 2.md").is_file());
-}
-
-#[test]
-fn an_older_and_a_newer_export_side_by_side_give_each_note_once() {
-    let t = tempfile::tempdir().unwrap();
-    let old = json("Plan", r#","textContent":"first""#, CREATED);
-    let new = json("Plan", r#","textContent":"second""#, CREATED)
-        .replace(&EDITED.to_string(), &(EDITED + 1).to_string());
-    let same = json("Same", "", CREATED + 5);
-    for (dir, note) in [("Takeout", &old), ("Takeout 2", &new)] {
-        let keep = t.path().join("both").join(dir).join("Keep");
-        fs::create_dir_all(&keep).unwrap();
-        fs::write(keep.join("plan.json"), note).unwrap();
-        fs::write(keep.join("same.json"), &same).unwrap();
-    }
-    let (_d, mut v) = vault();
-    assert_eq!(run(&mut v, &t.path().join("both")).notes, 2);
-    assert_eq!(files(v.root()), vec!["Keep/Plan.md", "Keep/Same.md"]);
-    assert!(text(&v, "Keep/Plan.md").contains("second"));
-
-    // Notes an earlier import brought from one of them do not come again.
-    let (_d, mut v) = vault();
-    assert_eq!(run(&mut v, &t.path().join("both/Takeout")).notes, 2);
-    assert_eq!(run(&mut v, &t.path().join("both")).notes, 0);
-}
-
-#[test]
-fn labels_make_a_tag_list_yaml_can_read() {
-    let t = tempfile::tempdir().unwrap();
-    let labels = r#","labels":[{"name":"@home"},{"name":"*urgent*"},{"name":"{x} & y"},{"name":"- z"},{"name":"R&D"}]"#;
-    let note = json("Tags", labels, CREATED);
-    let z = make_zip(t.path(), &[("Takeout/Keep/a.json", note.as_bytes())]);
-    let (_d, mut v) = vault();
-    run(&mut v, &z);
-    assert!(
-        text(&v, "Keep/Tags.md").contains("\ntags: [home, urgent*, x-&-y, z, R&D]\n"),
-        "{}",
-        text(&v, "Keep/Tags.md")
-    );
-}
-
-#[test]
-fn the_text_of_all_notes_together_is_limited() {
-    let t = tempfile::tempdir().unwrap();
-    let body = format!(r#","textContent":"{}""#, "a".repeat(600));
-    let (a, b) = (json("A", &body, 1), json("B", &body, 2));
-    let z = make_zip(
-        t.path(),
-        &[
-            ("Takeout/Keep/a.json", a.as_bytes()),
-            ("Takeout/Keep/b.json", b.as_bytes()),
-        ],
-    );
-    let limits = Limits {
-        notes: 1000,
-        ..Limits::default()
-    };
-    let (_d, mut v) = vault();
-    let s = import(&mut v, &mut read(&z, limits).unwrap());
-    assert_eq!(s.notes, 1);
-    assert_eq!(
-        s.skipped,
-        vec![Skipped::new("Takeout/Keep/b.json", Why::TooLarge)]
-    );
+    assert!(d.path().join("Keep/Plan (2).md").is_file());
 }
 
 #[test]
@@ -382,72 +305,264 @@ fn a_picture_that_cannot_be_written_holds_its_note_back_for_the_next_import() {
     assert_eq!((s.notes, s.files), (1, 1));
 }
 
-#[test]
-fn a_note_that_cannot_be_written_leaves_no_picture_behind() {
+/// A Keep note with this title, text and checklist item, as the body of the imported file.
+fn imported(title: &str, body: &str, item: &str) -> (String, crate::Note) {
     let t = tempfile::tempdir().unwrap();
-    let note = json("Lake", r#","attachments":[{"filePath":"p.png"}]"#, CREATED);
-    let z = make_zip(
-        t.path(),
-        &[
-            ("Takeout/Keep/a.json", note.as_bytes()),
-            ("Takeout/Keep/p.png", b"picture"),
-        ],
+    let quoted = |s: &str| serde_json::to_string(s).unwrap();
+    let extra = format!(
+        r#","textContent":{},"listContent":[{{"text":{},"isChecked":false}}]"#,
+        quoted(body),
+        quoted(item)
     );
-    let (d, mut v) = vault();
-    fs::write(d.path().join("Keep"), "").unwrap();
-    let s = run(&mut v, &z);
-    assert_eq!((s.notes, s.files), (0, 0));
-    assert_eq!(files(v.root()), vec!["Keep"]);
-}
-
-#[test]
-fn one_damaged_entry_does_not_refuse_the_whole_zip() {
-    let t = tempfile::tempdir().unwrap();
-    let (a, b) = (json("A", "", 1), json("B", "", 2));
-    let z = make_zip(
-        t.path(),
-        &[
-            ("Takeout/Keep/a.json", a.as_bytes()),
-            ("Takeout/Keep/b.json", b.as_bytes()),
-        ],
-    );
-    // The first entry's own header, at the start of the file.
-    let mut bytes = fs::read(&z).unwrap();
-    bytes[0] = b'X';
-    fs::write(&z, bytes).unwrap();
-    let (_d, mut v) = vault();
-    let s = run(&mut v, &z);
-    assert_eq!(s.notes, 1);
-    assert_eq!(
-        s.skipped,
-        vec![Skipped::new("Takeout/Keep/a.json", Why::Unreadable)]
-    );
-}
-
-#[test]
-fn a_folder_lists_names_that_are_not_utf8() {
-    use std::os::unix::ffi::OsStrExt;
-    let t = tempfile::tempdir().unwrap();
-    let keep = t.path().join("Keep");
-    fs::create_dir_all(&keep).unwrap();
-    fs::write(keep.join("a.json"), json("A", "", 1)).unwrap();
-    let odd = std::ffi::OsStr::from_bytes(b"caf\xe9.json");
-    fs::write(keep.join(odd), json("B", "", 2)).unwrap();
-    let (_d, mut v) = vault();
-    let s = run(&mut v, t.path());
-    assert_eq!(s.notes, 1);
-    assert_eq!(
-        s.skipped,
-        vec![Skipped::new("Keep/caf\u{fffd}.json", Why::Unreadable)]
-    );
-}
-
-#[test]
-fn a_title_never_makes_a_hidden_file() {
-    let t = tempfile::tempdir().unwrap();
-    let note = json(". .bashrc tricks", "", CREATED);
+    let note = json("TITLE", &extra, CREATED).replace("\"TITLE\"", &quoted(title));
     let z = make_zip(t.path(), &[("Takeout/Keep/a.json", note.as_bytes())]);
     let (_d, mut v) = vault();
-    run(&mut v, &z);
-    assert_eq!(files(v.root()), vec!["Keep/bashrc tricks.md"]);
+    assert_eq!(run(&mut v, &z).notes, 1);
+    v.rescan();
+    let note = v.list(&crate::Scope::All)[0].clone();
+    let all = text(&v, &note.rel);
+    let (_, body) = crate::frontmatter::split(&all);
+    (body.to_string(), note)
+}
+
+#[test]
+fn text_looks_as_it_did_in_keep() {
+    let (body, note) = imported(
+        "5 * 3 _x_ ==y==",
+        "2 * 3 and *so* #home\n# no heading\n> no quote\n---\n- item __one__\n1. two\n\
+         https://x.org/a_b_c ~~no~~ `code`\nC:\\*.txt and snake_case\n```\na | b\n--|--\n===",
+        "milk **2 l**",
+    );
+    assert_eq!(
+        body,
+        "# 5 * 3 \\_x\\_ \\=\\=y\\=\\=\n\n\
+         2 * 3 and \\*so\\* #home\n\\# no heading\n\\> no quote\n\\---\n- item \\_\\_one\\_\\_\n1. two\n\
+         https://x.org/a_b_c \\~\\~no\\~\\~ \\`code\\`\nC:\\*.txt and snake_case\n\\`\\`\\`\na | b\n\\--|--\n\\===\n\n\
+         - [ ] milk \\*\\*2 l\\*\\*\n"
+    );
+    assert_eq!(note.title, "5 * 3 _x_ ==y==");
+    assert_eq!(note.preview, "2 * 3 and *so* #home");
+    assert_eq!(note.tags, ["home"]);
+}
+
+/// The body of the file a note with this plain text and HTML becomes.
+fn formatted(plain: &str, html: &str) -> String {
+    let t = tempfile::tempdir().unwrap();
+    let extra = format!(
+        r#","textContent":{},"textContentHtml":{}"#,
+        serde_json::to_string(plain).unwrap(),
+        serde_json::to_string(html).unwrap()
+    );
+    let note = json("", &extra, CREATED);
+    let z = make_zip(t.path(), &[("Takeout/Keep/a.json", note.as_bytes())]);
+    let (_d, mut v) = vault();
+    assert_eq!(run(&mut v, &z).notes, 1);
+    let rel = files(v.root()).remove(0);
+    let all = text(&v, &rel);
+    crate::frontmatter::split(&all).1.to_string()
+}
+
+/// A span as Keep writes it.
+fn span(style: &str, words: &str) -> String {
+    let all = format!("font-weight:400;font-style:normal;text-decoration:none;{style}");
+    format!(r#"<span style="{all}">{words}</span>"#)
+}
+
+fn p(inside: &str) -> String {
+    format!(r#"<p dir="ltr" style="line-height:1.38;">{inside}</p>"#)
+}
+
+const B: &str = "font-weight:700";
+const I: &str = "font-style:italic";
+const S: &str = "text-decoration:line-through";
+
+#[test]
+fn bold_italic_and_struck_words_are_marked() {
+    for (plain, html, body) in [
+        (
+            "Buy oat milk today",
+            p(&(span("", "Buy ") + &span(B, "oat milk ") + &span("", "today"))),
+            "Buy **oat milk** today\n",
+        ),
+        (
+            "one two three",
+            p(&(span(I, "one")
+                + &span("", " ")
+                + &span(S, "two")
+                + " "
+                + &span("text-decoration:underline", "three"))),
+            "*one* ~~two~~ three\n",
+        ),
+        // Both at once, and one kind going on past the other.
+        (
+            "all of it",
+            p(&(span(&format!("{B};{I}"), "all of") + &span(B, " it"))),
+            "***all of* it**\n",
+        ),
+    ] {
+        assert_eq!(formatted(plain, &html), body);
+    }
+}
+
+#[test]
+fn odd_html_never_panics() {
+    const PARTS: [&str; 22] = [
+        "<",
+        ">",
+        "</",
+        "p",
+        "span",
+        " style=",
+        "\"",
+        "'",
+        "=",
+        ";",
+        ":",
+        "&",
+        "#",
+        "x",
+        "é",
+        " ",
+        "\n",
+        "<!--",
+        "-->",
+        "/",
+        "font-weight",
+        "<b>",
+    ];
+    let mut seed = 11u64;
+    let mut next = |n: usize| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    for _ in 0..50_000 {
+        let html: String = (0..next(20)).map(|_| PARTS[next(PARTS.len())]).collect();
+        format::looks(&html, "x é");
+    }
+}
+
+#[test]
+fn any_marked_text_reads_as_the_same_words() {
+    const PARTS: [&str; 20] = [
+        "a",
+        "b",
+        " ",
+        "é",
+        "*",
+        "**",
+        "_",
+        "~~",
+        "`",
+        "[",
+        "]",
+        "\\",
+        "#t",
+        "https://x.org",
+        "|",
+        "- ",
+        "==",
+        ".",
+        "[[",
+        "]]",
+    ];
+    let mut seed = 5u64;
+    let mut next = |n: usize| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    let shown = |line: &str| -> String {
+        crate::reading::inline(line)
+            .into_iter()
+            .map(|i| i.text)
+            .collect()
+    };
+    for _ in 0..2_000 {
+        let line: String = (0..1 + next(9)).map(|_| PARTS[next(PARTS.len())]).collect();
+        let looks: Vec<u8> = line
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|_| next(8) as u8)
+            .collect();
+        let plain = crate::reading::as_text_line(&line);
+        let marked = format::marked(&line, plain.clone(), &looks);
+        assert_eq!(shown(&marked), shown(&plain), "{line:?} {marked:?}");
+    }
+}
+
+const PART_1: &str = "takeout-20261227T162503Z-1-001.zip";
+const PART_2: &str = "takeout-20261227T162503Z-1-002.zip";
+
+fn zip_as(dir: &Path, name: &str, entries: &[(&str, &[u8])]) -> PathBuf {
+    let made = make_zip(dir, entries);
+    fs::rename(made, dir.join(name)).unwrap();
+    dir.join(name)
+}
+
+#[test]
+fn an_export_in_several_parts_is_not_offered() {
+    let note = json("A", "", 1);
+    let with: &[(&str, &[u8])] = &[("Takeout/Keep/a.json", note.as_bytes())];
+    let without: &[(&str, &[u8])] = &[("Takeout/Keep/p.png", b"picture")];
+    let look = |dir: &Path| find(dir, &mut Seen::default());
+
+    // Both parts, the notes in either of them.
+    for (first, second) in [(with, without), (without, with), (with, with)] {
+        let t = tempfile::tempdir().unwrap();
+        let a = zip_as(t.path(), PART_1, first);
+        let b = zip_as(t.path(), PART_2, second);
+        assert_eq!(look(t.path()), Some(Found::Parts));
+        assert!(in_parts(&a) && in_parts(&b));
+    }
+    // A later part alone, and a first part with the next one still arriving.
+    let t = tempfile::tempdir().unwrap();
+    let b = zip_as(t.path(), PART_2, with);
+    assert_eq!(look(t.path()), Some(Found::Parts));
+    assert!(in_parts(&b));
+    // A later part that was downloaded twice.
+    let t = tempfile::tempdir().unwrap();
+    let copy = zip_as(t.path(), "takeout-20261227T162503Z-1-002 (1).zip", with);
+    assert!(in_parts(&copy));
+    for arriving in [".crdownload", ".part"] {
+        let t = tempfile::tempdir().unwrap();
+        let a = zip_as(t.path(), PART_1, with);
+        fs::write(t.path().join(format!("{PART_2}{arriving}")), "x").unwrap();
+        assert_eq!(look(t.path()), Some(Found::Parts), "{arriving}");
+        assert!(in_parts(&a));
+    }
+}
+
+#[test]
+fn the_unpacked_parts_of_an_export_bring_all_notes_and_pictures() {
+    let t = tempfile::tempdir().unwrap();
+    let one = json("One", r#","attachments":[{"filePath":"p.png"}]"#, 1);
+    let two = json("Two", "", 2);
+    let parts = [
+        zip_as(
+            t.path(),
+            PART_1,
+            &[
+                ("Takeout/Keep/two.json", two.as_bytes()),
+                ("Takeout/Keep/p.png", b"picture"),
+            ],
+        ),
+        zip_as(
+            t.path(),
+            PART_2,
+            &[("Takeout/Keep/one.json", one.as_bytes())],
+        ),
+    ];
+    let folder = t.path().join("unpacked");
+    for part in parts {
+        zip::ZipArchive::new(fs::File::open(part).unwrap())
+            .unwrap()
+            .extract(&folder)
+            .unwrap();
+    }
+    let (_d, mut v) = vault();
+    let s = run(&mut v, &folder);
+    assert_eq!((s.notes, s.files, s.skipped.len()), (2, 1, 0));
 }

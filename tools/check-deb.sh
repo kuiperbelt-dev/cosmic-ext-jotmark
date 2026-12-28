@@ -27,10 +27,11 @@ dpkg -L cosmic-ext-jotmark | sort > /tmp/files
 dpkg-query -W -f="\${Conffiles}" cosmic-ext-jotmark | awk "NF {print \$1}" > /tmp/conffiles
 echo "conffiles: $(tr "\n" " " < /tmp/conffiles)"
 for f in /usr/bin/cosmic-ext-jotmark \
+    /usr/share/applications/dev.kuiperbelt.Jotmark.desktop \
     /usr/share/applications/io.github.prestonbrown.cosmic_ext_jotmark.desktop \
-    /usr/share/icons/hicolor/scalable/apps/io.github.prestonbrown.cosmic_ext_jotmark.svg \
-    /usr/share/icons/hicolor/symbolic/apps/io.github.prestonbrown.cosmic_ext_jotmark-symbolic.svg \
-    /usr/share/metainfo/io.github.prestonbrown.cosmic_ext_jotmark.metainfo.xml \
+    /usr/share/icons/hicolor/scalable/apps/dev.kuiperbelt.Jotmark.svg \
+    /usr/share/icons/hicolor/symbolic/apps/dev.kuiperbelt.Jotmark-symbolic.svg \
+    /usr/share/metainfo/dev.kuiperbelt.Jotmark.metainfo.xml \
     /usr/share/doc/cosmic-ext-jotmark/copyright; do
     test -e "$f" || { echo "missing $f"; exit 1; }
 done

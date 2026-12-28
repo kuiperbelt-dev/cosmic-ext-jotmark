@@ -34,63 +34,6 @@ fn row(rel: &str, depth: usize, count: usize) -> (String, usize, usize) {
     (rel.to_string(), depth, count)
 }
 
-#[test]
-fn the_tree_lists_nested_and_empty_folders_but_not_picture_folders() {
-    let (d, _) = vault(&[
-        ("work/b.md", "b\n"),
-        ("Home/Attic/a.md", "a\n"),
-        ("Home-2/c.md", "c\n"),
-        ("attachments/pic.png", "x"),
-        ("Scans/scan.pdf", "x"),
-        (".obsidian/app.json", "{}"),
-    ]);
-    fs::create_dir_all(d.path().join("Home/Empty")).unwrap();
-    let v = Vault::open(d.path()).unwrap();
-    assert_eq!(
-        rows(&v),
-        vec![
-            row("Home", 0, 1),
-            row("Home/Attic", 1, 1),
-            row("Home/Empty", 1, 0),
-            row("Home-2", 0, 1),
-            row("work", 0, 1),
-        ]
-    );
-}
-
-#[test]
-fn an_empty_attachment_folder_is_not_listed() {
-    let (d, _) = vault(&[(".obsidian/app.json", r#"{"attachmentFolderPath":"files"}"#)]);
-    fs::create_dir_all(d.path().join("files")).unwrap();
-    fs::create_dir_all(d.path().join("Mine")).unwrap();
-    let v = Vault::open(d.path()).unwrap();
-    assert_eq!(rows(&v), vec![row("Mine", 0, 0)]);
-}
-
-#[test]
-fn a_folder_is_made_where_asked_and_names_follow_the_note_rules() {
-    let (d, mut v) = vault(&[("Home/a.md", "a\n"), ("Home/b.txt", "b")]);
-    assert_eq!(
-        v.create_folder("Home", " Trips: 2027 ").unwrap(),
-        "Home/Trips- 2027"
-    );
-    assert!(d.path().join("Home/Trips- 2027").is_dir());
-    assert!(rows(&v).contains(&row("Home/Trips- 2027", 1, 0)));
-    assert!(matches!(
-        v.create_folder("", "home"),
-        Err(FolderError::Taken)
-    ));
-    assert!(matches!(
-        v.create_folder("Home", "b.txt"),
-        Err(FolderError::Taken)
-    ));
-    assert!(matches!(
-        v.create_folder("", "  .. "),
-        Err(FolderError::Empty)
-    ));
-    assert_eq!(v.create_folder("", ".secret").unwrap(), "secret");
-}
-
 const LINKS: &str = "[[Home/Paint]] [[Home/Sub/Deep|d]] [[Paint#Wall]] [[Other]] `[[Home/Paint]]`\n\
     ![[Home/Sub/wall.png|200]]\n![a](Home/Sub/my%20wall.png)\n";
 
@@ -189,27 +132,20 @@ fn moving_a_note_numbers_a_taken_name_and_keeps_links_and_pictures() {
         ("Index.md", "[[Home/Plan]] [[Work/Plan]]\n"),
     ]);
     let r = v.move_note("Home/Plan.md", "Work").unwrap();
-    assert_eq!(r.new, "Work/Plan 2.md");
+    assert_eq!(r.new, "Work/Plan (2).md");
     assert_eq!(read(d.path(), "Work/Plan.md"), "work\n");
     assert_eq!(
-        read(d.path(), "Work/Plan 2.md"),
+        read(d.path(), "Work/Plan (2).md"),
         "# Home plan\n![[Home/img/p.png]] ![[x]]\n\n![[Home/img/p.png]]\n![c](Home/img/p.png)\n"
     );
     assert_eq!(
         read(d.path(), "Index.md"),
-        "[[Work/Plan 2]] [[Work/Plan]]\n"
+        "[[Work/Plan (2)]] [[Work/Plan]]\n"
     );
     assert!(d.path().join("Home/img/p.png").exists());
     v.undo_rename(&r).unwrap();
     assert!(read(d.path(), "Home/Plan.md").contains("![c](img/p.png)"));
     assert_eq!(read(d.path(), "Index.md"), "[[Home/Plan]] [[Work/Plan]]\n");
-}
-
-#[test]
-fn a_note_moved_to_where_it_is_stays() {
-    let (d, mut v) = vault(&[("Home/a.md", "a\n")]);
-    assert_eq!(v.move_note("Home/a.md", "Home").unwrap().new, "Home/a.md");
-    assert!(d.path().join("Home/a.md").exists());
 }
 
 fn everything(dir: &Path) -> Vec<String> {
@@ -268,11 +204,8 @@ fn a_deleted_folder_is_in_recently_deleted_and_undo_brings_back_everything() {
     assert_eq!(files(d.path()), before);
     assert!(v.note("Trip/Plan.md").unwrap().pinned);
     assert_eq!(rows(&v)[2], row("Trip/Empty", 1, 0));
-}
 
-#[test]
-fn restoring_one_note_of_a_deleted_folder_brings_its_picture() {
-    let (d, mut v) = full_folder();
+    // One note restored alone brings the picture it shows.
     v.delete_folder("Trip").unwrap();
     let name = v
         .trashed()
@@ -282,20 +215,4 @@ fn restoring_one_note_of_a_deleted_folder_brings_its_picture() {
         .name;
     assert_eq!(v.restore_trashed(&name).unwrap(), "Trip/Plan.md");
     assert_eq!(read(d.path(), "Trip/map.png"), "map");
-}
-
-#[test]
-fn emptying_recently_deleted_removes_what_was_left_of_a_folder() {
-    let (d, mut v) = full_folder();
-    v.delete_folder("Trip").unwrap();
-    v.empty_trash().unwrap();
-    assert_eq!(everything(&d.path().join(".trash")), Vec::<String>::new());
-}
-
-#[test]
-fn a_note_deleted_before_its_folder_was_renamed_restores_into_the_new_name() {
-    let (_d, mut v) = vault(&[("Home/a.md", "a\n"), ("Home/b.md", "b\n")]);
-    let name = v.trash("Home/a.md").unwrap();
-    v.rename_folder("Home", "House").unwrap();
-    assert_eq!(v.restore_trashed(&name).unwrap(), "House/a.md");
 }

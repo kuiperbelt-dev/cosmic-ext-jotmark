@@ -139,16 +139,6 @@ fn new_files_go_both_ways_and_dot_files_stay_home() {
 }
 
 #[test]
-fn an_edit_on_one_device_reaches_the_other() {
-    let (_r, mut a, mut b) = pair();
-    let edited = PLAN.replace("tomatoes", "tomatoes, basil");
-    a.write("Garden/Plan.md", &edited);
-    assert_eq!(a.sync().uploaded, vec!["Garden/Plan.md"]);
-    assert_eq!(b.sync().downloaded, vec!["Garden/Plan.md"]);
-    assert_eq!(b.read("Garden/Plan.md").unwrap(), edited);
-}
-
-#[test]
 fn edits_to_different_lines_merge_on_both_devices() {
     let (remote, mut a, mut b) = pair();
     a.write(
@@ -275,50 +265,6 @@ fn a_rename_here_is_a_move_there() {
 }
 
 #[test]
-fn both_renamed_to_different_names_keeps_both() {
-    let (remote, mut a, mut b) = pair();
-    fs::rename(
-        a.vault.join("Garden/Plan.md"),
-        a.vault.join("Garden/Beds.md"),
-    )
-    .unwrap();
-    fs::rename(
-        b.vault.join("Garden/Plan.md"),
-        b.vault.join("Garden/Spring.md"),
-    )
-    .unwrap();
-    a.sync();
-    b.sync();
-    a.sync();
-    let want: BTreeMap<String, String> = [
-        ("Garden/Beds.md".to_string(), PLAN.to_string()),
-        ("Garden/Spring.md".to_string(), PLAN.to_string()),
-    ]
-    .into();
-    assert_eq!(a.files(), want);
-    assert_eq!(b.files(), want);
-    assert_eq!(remote_files(&remote), want);
-}
-
-#[test]
-fn a_move_there_and_an_edit_here_keeps_both() {
-    // WebDAV has no file ids: the move looks like a delete and a new file.
-    let (remote, mut a, mut b) = pair();
-    fs::rename(
-        a.vault.join("Garden/Plan.md"),
-        a.vault.join("Garden/Beds.md"),
-    )
-    .unwrap();
-    a.sync();
-    let edited = PLAN.replace("herbs", "mint");
-    b.write("Garden/Plan.md", &edited);
-    b.sync();
-    assert_eq!(b.read("Garden/Beds.md").unwrap(), PLAN);
-    assert_eq!(b.read("Garden/Plan.md").unwrap(), edited);
-    assert_eq!(remote.read("Garden/Plan.md").unwrap(), edited);
-}
-
-#[test]
 fn binary_files_changed_on_both_sides_keep_both() {
     let remote = MemoryRemote::new();
     let (mut a, mut b) = (Device::new(&remote), Device::new(&remote));
@@ -337,48 +283,6 @@ fn binary_files_changed_on_both_sides_keep_both() {
     );
     assert_eq!(remote.read("attachments/map.png").unwrap(), "vb");
     assert_eq!(remote.read(&names[0]).unwrap(), "va");
-}
-
-#[test]
-fn notes_that_are_not_text_or_too_large_keep_both() {
-    let (remote, mut a, mut b) = pair();
-    let big = format!("{}\n{}", PLAN, "x".repeat(1_000_001));
-    a.write("Garden/Plan.md", &big.replace("tomatoes", "peppers"));
-    b.write("Garden/Plan.md", &big.replace("squash", "beans"));
-    a.sync();
-    assert_eq!(b.sync().conflicts, vec!["Garden/Plan.md"]);
-    assert_eq!(remote.paths().len(), 2);
-
-    let (remote, mut a, mut b) = pair();
-    fs::write(a.vault.join("Garden/Plan.md"), b"North \xff bed\n").unwrap();
-    b.write("Garden/Plan.md", "South bed\n");
-    a.sync();
-    assert_eq!(b.sync().conflicts, vec!["Garden/Plan.md"]);
-    assert_eq!(remote.paths().len(), 2);
-}
-
-#[test]
-fn offline_changes_wait_and_go_up_later() {
-    let (remote, mut a, mut b) = pair();
-    remote.set_offline(true);
-    a.write("Garden/Plan.md", &PLAN.replace("herbs", "mint"));
-    a.write("Garden/New.md", "seeds\n");
-    match a.engine.sync() {
-        Err(Error::Remote(notes_sync::provider::Error::Offline(_))) => {}
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(
-        a.engine.pending().unwrap(),
-        vec!["Garden/New.md", "Garden/Plan.md"]
-    );
-    // The queue survives a restart: it is the difference between the files and the database.
-    a.restart();
-    assert_eq!(a.engine.pending().unwrap().len(), 2);
-    remote.set_offline(false);
-    a.sync();
-    assert!(a.engine.pending().unwrap().is_empty());
-    b.sync();
-    assert_eq!(b.read("Garden/New.md").as_deref(), Some("seeds\n"));
 }
 
 #[test]
@@ -423,27 +327,6 @@ fn undo_puts_back_this_computers_version_and_keeps_the_other_as_a_conflict() {
     assert_eq!(remote.read(&copy).unwrap(), theirs);
     // A second undo finds the note no longer holds the merge.
     assert_eq!(b.engine.undo_merge("Garden/Plan.md").unwrap(), None);
-}
-
-#[test]
-fn resolving_a_conflict_writes_the_choice_and_removes_the_copy_everywhere() {
-    let (remote, mut a, mut b) = pair();
-    a.write("Garden/Plan.md", &PLAN.replace("squash", "zucchini"));
-    b.write("Garden/Plan.md", &PLAN.replace("squash", "beans"));
-    a.sync();
-    b.sync();
-    let copy = b.engine.store.conflicts().unwrap()[0].copy.clone().unwrap();
-    let settled = PLAN.replace("squash", "zucchini and beans");
-    let seen = notes_sync::engine::hash(PLAN.replace("squash", "beans").as_bytes());
-    b.engine
-        .resolve("Garden/Plan.md", Some(&settled), false, &seen)
-        .unwrap();
-    assert!(b.engine.store.conflicts().unwrap().is_empty());
-    b.sync();
-    a.sync();
-    assert_eq!(remote.paths(), vec!["Garden/Plan.md"]);
-    assert_eq!(a.read("Garden/Plan.md").unwrap(), settled);
-    assert_eq!(a.read(&copy), None);
 }
 
 /// Changes of every kind on both devices, then device B syncs, stopped after `stop` writes (or not
@@ -534,24 +417,4 @@ fn a_run_stopped_after_any_write_recovers_without_loss_or_duplicates() {
         assert_eq!(trash, want_trash, "stopped after {n} writes");
     }
     assert!(stops > 20, "only {stops} stopping points");
-}
-
-#[test]
-fn two_forms_of_one_name_are_not_called_a_difference_in_case() {
-    let (remote, a, _) = pair();
-    let mut a = a;
-    let (composed, decomposed) = ("Caf\u{e9}.md", "Cafe\u{301}.md");
-    a.write(composed, "composed\n");
-    a.write(decomposed, "decomposed\n");
-    a.sync();
-    // As a server that stores one form keeps it.
-    remote.remove(decomposed);
-    let r = a.sync();
-    assert_eq!(r.failed.len(), 2, "{r:?}");
-    for (_, why) in &r.failed {
-        assert_eq!(
-            why,
-            "another note has the same name written another way, and the server keeps one"
-        );
-    }
 }

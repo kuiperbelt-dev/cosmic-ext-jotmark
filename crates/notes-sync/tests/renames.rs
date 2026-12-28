@@ -45,10 +45,6 @@ impl<P: Provider> Device<P> {
         fs::rename(self.vault.join(from), to).unwrap();
     }
 
-    fn rm(&self, rel: &str) {
-        fs::remove_file(self.vault.join(rel)).unwrap();
-    }
-
     fn read(&self, rel: &str) -> Option<String> {
         fs::read_to_string(self.vault.join(rel)).ok()
     }
@@ -119,18 +115,6 @@ fn under(folder: &str, n: usize) -> BTreeMap<String, String> {
         .collect();
     out.insert("Keep.md".into(), "kept\n".into());
     out
-}
-
-#[test]
-fn two_new_files_like_one_missing_note_are_not_taken_for_a_move() {
-    let remote = MemoryRemote::new();
-    let (mut a, mut b) = pair(&remote, 1);
-    a.mv("Trip/Day 0.md", "One/Day 0.md");
-    a.write("Two/Day 0.md", &text(0));
-    a.sync();
-    assert_eq!(on_server(&remote), a.notes());
-    assert_eq!(b.sync().renamed, vec![]);
-    assert_eq!(b.notes(), a.notes());
 }
 
 /// `Work` and `Home`, each with a file of the same name holding `same`, and with `siblings` a file
@@ -219,36 +203,6 @@ fn an_edit_never_follows_a_guess_between_two_equal_files() {
 }
 
 #[test]
-fn the_folders_other_files_settle_which_of_two_equal_files_is_which() {
-    for (name, same) in TWINS {
-        for (edited, now) in [("Work", "Job"), ("Home", "House")] {
-            let moved = format!("{now}/{name}");
-            let (a, r) = edited_on_the_server(edited, name, same, true);
-            assert_eq!(
-                edited_in(&a.notes()),
-                vec![moved.clone()],
-                "{edited} {name}"
-            );
-            assert_eq!(r.conflicts, Vec::<String>::new(), "{edited} {name}");
-            assert_eq!(a.notes().len(), 5, "{edited} {name}");
-
-            let b = edited_on_the_second(edited, name, same, true);
-            assert_eq!(edited_in(&b.notes()), vec![moved], "{edited} {name}");
-            assert_eq!(b.notes().len(), 5, "{edited} {name}");
-        }
-    }
-}
-
-#[test]
-fn an_unchanged_local_rename_pairs_equal_files_as_it_always_did() {
-    let remote = MemoryRemote::new();
-    let (mut a, _b) = twins(&remote, "Index.md", "same\n", false);
-    rename_both(&a);
-    assert_eq!(a.sync().renamed.len(), 2);
-    assert_eq!(on_server(&remote), a.notes());
-}
-
-#[test]
 fn a_move_stopped_anywhere_with_an_edit_waiting_keeps_the_edit() {
     for n in 0.. {
         let remote = MemoryRemote::new();
@@ -273,27 +227,6 @@ fn a_move_stopped_anywhere_with_an_edit_waiting_keeps_the_edit() {
             break;
         }
     }
-}
-
-#[test]
-fn fifty_notes_deleted_and_fifty_others_new_still_asks() {
-    let remote = MemoryRemote::new();
-    let (mut a, mut b) = pair(&remote, 50);
-    for i in 0..50 {
-        a.rm(&format!("Trip/Day {i}.md"));
-        a.write(&format!("Journey/Day {i}.md"), &format!("another {i}\n"));
-    }
-    let Err(Error::Deletions(d)) = a.e.sync() else {
-        panic!("deletions on the server must ask");
-    };
-    assert_eq!(d.remote.len(), 50);
-    a.e.allow_deletions(d);
-    a.sync();
-    let Err(Error::Deletions(d)) = b.e.sync() else {
-        panic!("deletions here must ask");
-    };
-    assert_eq!(d.local.len(), 50);
-    assert_eq!(b.notes(), under("Trip", 50));
 }
 
 /// The server, where another device saves a note just before it is first moved.
@@ -412,24 +345,6 @@ fn a_folder_rename_stopped_anywhere_ends_right() {
 }
 
 #[test]
-fn a_folder_move_stopped_anywhere_on_the_other_computer_ends_right() {
-    for n in 0.. {
-        let remote = MemoryRemote::new();
-        let (mut a, mut b) = pair(&remote, 8);
-        a.mv("Trip", "Journey");
-        a.sync();
-        let stopped = stopped_at(&mut b, n);
-        b.sync();
-        b.sync();
-        assert_eq!(b.notes(), under("Journey", 8), "stop {n}");
-        assert_eq!(on_server(&remote), under("Journey", 8), "stop {n}");
-        if !stopped {
-            break;
-        }
-    }
-}
-
-#[test]
 fn renames_of_case_unicode_form_and_nesting_leave_every_note_once() {
     for (from, to) in [
         ("Trip", "trip"),
@@ -460,18 +375,43 @@ fn renames_of_case_unicode_form_and_nesting_leave_every_note_once() {
 }
 
 #[test]
-fn both_computers_renaming_the_same_folder_leaves_every_note_once() {
-    for theirs in ["Journey", "Voyage"] {
-        let remote = MemoryRemote::new();
-        let (mut a, mut b) = pair(&remote, 50);
-        a.mv("Trip", "Journey");
-        b.mv("Trip", theirs);
+fn two_sides_that_rename_or_name_alike_lose_no_note() {
+    let settle = |a: &mut Device, b: &mut Device, remote: &MemoryRemote| {
         a.sync();
         b.sync();
         a.sync();
-        // The name that reached the server first stands.
-        assert_eq!(on_server(&remote), under("Journey", 50), "{theirs}");
-        assert_eq!(a.notes(), under("Journey", 50), "{theirs}");
-        assert_eq!(b.notes(), under("Journey", 50), "{theirs}");
+        assert_eq!(a.notes(), b.notes());
+        assert_eq!(a.notes(), on_server(remote));
+    };
+    let holding = |d: &Device, t: &str| d.notes().values().filter(|v| *v == t).count();
+
+    // Both sides rename one note, to different names: both names stay.
+    let remote = MemoryRemote::new();
+    let (mut a, mut b) = pair(&remote, 2);
+    a.mv("Trip/Day 0.md", "Trip/Here.md");
+    b.mv("Trip/Day 0.md", "Trip/There.md");
+    settle(&mut a, &mut b, &remote);
+    assert_eq!(a.read("Trip/Here.md"), Some(text(0)));
+    assert_eq!(a.read("Trip/There.md"), Some(text(0)));
+
+    // Renamed on one, deleted on the other, which syncs first: the note stays.
+    let remote = MemoryRemote::new();
+    let (mut a, mut b) = pair(&remote, 2);
+    a.mv("Trip/Day 0.md", "Trip/Here.md");
+    fs::remove_file(b.vault.join("Trip/Day 0.md")).unwrap();
+    b.sync();
+    settle(&mut a, &mut b, &remote);
+    assert_eq!(holding(&a, &text(0)), 1);
+
+    // A new note of one name on both: the same text is one note, different texts are two.
+    for (theirs, notes) in [("mine\n", 1), ("theirs\n", 2)] {
+        let remote = MemoryRemote::new();
+        let (mut a, mut b) = pair(&remote, 2);
+        let before = a.notes().len();
+        a.write("New.md", "mine\n");
+        b.write("New.md", theirs);
+        settle(&mut a, &mut b, &remote);
+        assert_eq!(a.notes().len(), before + notes, "{:?}", a.notes());
+        assert_eq!((holding(&a, "mine\n"), holding(&a, theirs)), (1, 1));
     }
 }

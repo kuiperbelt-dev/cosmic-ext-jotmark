@@ -28,4 +28,11 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
         labels=[{"name": "family"}], attachments=[{"filePath": "gone.png", "mimetype": "image/png"}]))
     z.writestr("Takeout/Keep/old.json", note(
         "Moving checklist", 1_700_000_000_000_000, isArchived=True, textContent="Done long ago"))
+    z.writestr("Takeout/Keep/paint.json", note(
+        "Paint", 1_772_000_000_000_000, textContent="Buy the white primer first.\nSkip the old brushes.",
+        textContentHtml='<p dir="ltr"><span style="font-weight:400">Buy the </span>'
+        '<span style="font-weight:700">white primer</span><span style="font-style:italic"> first.</span></p>'
+        '<p dir="ltr"><span style="text-decoration:line-through">Skip the old brushes.</span></p>'))
+    z.writestr("Takeout/Keep/trip.json", note(
+        "Old trip", 1_690_000_000_000_000, isArchived=True, textContent="Train at nine"))
     z.writestr("Takeout/Keep/bin.json", note("Scrap", 1_700_000_000_000_001, isTrashed=True))

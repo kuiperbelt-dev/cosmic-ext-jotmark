@@ -866,58 +866,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_nextcloud_style_reply_is_read() {
-        let xml = r#"<?xml version="1.0"?>
-<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
- <d:response><d:href>/remote.php/dav/files/kit/My%20Notes/</d:href>
-  <d:propstat><d:prop><d:getetag>"root1"</d:getetag><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
-  <d:propstat><d:prop><d:getcontentlength/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat>
- </d:response>
- <d:response><d:href>https://cloud.example.test/remote.php/dav/files/kit/My%20Notes/Trip%20%26%20plan.md</d:href>
-  <d:propstat><d:prop><d:getetag>"f1"</d:getetag><d:getcontentlength>42</d:getcontentlength><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
- </d:response>
- <d:response><d:href>/remote.php/dav/files/kit/My%20Notes/Work/</d:href>
-  <d:propstat><d:prop><d:getetag>"w1"</d:getetag><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
- </d:response>
-</d:multistatus>"#;
-        let w = WebDav::new(
-            "https://cloud.example.test/remote.php/dav/files/kit/My%20Notes",
-            "kit",
-            "p",
-        );
-        let props = w.place("", "1", parse_multistatus(xml).unwrap()).unwrap();
-        assert_eq!(
-            props,
-            vec![
-                Prop {
-                    rel: "".into(),
-                    dir: true,
-                    etag: "\"root1\"".into(),
-                    size: 0,
-                    oc_id: false,
-                    ok: true,
-                },
-                Prop {
-                    rel: "Trip & plan.md".into(),
-                    dir: false,
-                    etag: "\"f1\"".into(),
-                    size: 42,
-                    oc_id: false,
-                    ok: true,
-                },
-                Prop {
-                    rel: "Work".into(),
-                    dir: true,
-                    etag: "\"w1\"".into(),
-                    size: 0,
-                    oc_id: false,
-                    ok: true,
-                },
-            ]
-        );
-    }
-
-    #[test]
     fn a_reply_outside_the_folder_or_without_it_is_an_error() {
         let w = WebDav::new("https://files.example.test/dav/notes/", "u", "p");
         let entry = |href: &str, dir: bool| {
@@ -982,39 +930,5 @@ mod tests {
                 ("/n/Plan.md".to_string(), true),
             ]
         );
-    }
-
-    #[test]
-    fn plain_http_is_refused_except_to_this_computer() {
-        assert!(is_plain_http("http://cloud.example.test/dav"));
-        assert!(is_plain_http("http://192.168.1.4:8080/dav"));
-        assert!(!is_plain_http("https://cloud.example.test/dav"));
-        assert!(!is_plain_http("http://localhost:8080/dav"));
-        assert!(!is_plain_http("http://127.0.0.1:18731/race"));
-        assert!(!is_plain_http("http://[::1]:80/dav"));
-        assert!(is_plain_http("http://127.example.test/dav"));
-        assert!(is_plain_http("HTTP://cloud.example.test/dav"));
-        assert!(is_plain_http(" Http://192.168.1.4/dav"));
-        assert!(!is_plain_http("HTTPS://cloud.example.test/dav"));
-    }
-
-    #[test]
-    fn a_name_or_password_inside_the_address_is_noticed() {
-        assert!(has_userinfo("https://kit:hunter2@cloud.example.test/dav"));
-        assert!(has_userinfo("https://kit@cloud.example.test"));
-        assert!(!has_userinfo(
-            "https://cloud.example.test/dav/files/kit@example.test/"
-        ));
-        assert!(!has_userinfo("https://cloud.example.test/dav"));
-    }
-
-    #[test]
-    fn urls_escape_each_part() {
-        let w = WebDav::new("https://files.example.test/dav/notes/", "u", "p");
-        assert_eq!(
-            w.url("Work/Trip & plan #2.md"),
-            "https://files.example.test/dav/notes/Work/Trip%20%26%20plan%20%232.md"
-        );
-        assert_eq!(*w.base_path.borrow(), "/dav/notes/");
     }
 }

@@ -4,17 +4,21 @@
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
 
 use cosmic::app::Task;
 use cosmic::iced::clipboard::mime::AllowedMimeTypes;
-use cosmic::iced::widget::text_editor::{Action, Edit, Motion};
+use cosmic::iced::widget::text_editor::{Action, Edit};
 use cosmic::widget::image::Handle;
-use notes_core::blocks::{Block, blocks, is_image_name};
 
+use crate::clip_read::read_data;
+use notes_core::blocks::is_image_name;
+
+use super::dialogs::Keyboard;
+use super::extras::Slow;
+use super::page::on_found;
+use super::unsaved::Why;
 use super::{App, Message, log};
-use crate::editing;
-use crate::history::Kind;
+use crate::text::{OnePage, pictures_of};
 
 /// The widest a picture is decoded for the note column; bigger ones are shrunk for drawing only.
 const MAX_PX: u32 = 1400;
@@ -22,7 +26,7 @@ const MAX_PX: u32 = 1400;
 /// Picture bytes from the clipboard and the file extension their type implies.
 pub struct ClipImage(pub Vec<u8>, pub String);
 
-const MIMES: [(&str, &str); 5] = [
+pub(super) const MIMES: [(&str, &str); 5] = [
     ("image/png", "png"),
     ("image/jpeg", "jpg"),
     ("image/webp", "webp"),
@@ -91,14 +95,43 @@ fn decode(path: &std::path::Path) -> Option<Handle> {
     ))
 }
 
+/// Clipboard text as a note file holds it.
+pub fn clean(text: String) -> String {
+    if text.contains(['\r', '\0']) {
+        text.replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\0', "")
+    } else {
+        text
+    }
+}
+
+fn read_plain() -> cosmic::iced::Task<Message> {
+    on_found(crate::clip_read::read(), |text| {
+        cosmic::iced::Task::done(Message::PastedText(text))
+    })
+}
+
+/// What the clipboard reads end in, as the arrival of the paste `id`.
+pub(super) fn arriving(id: u64, read: Task<Message>) -> Task<Message> {
+    read.map(move |action| match action {
+        cosmic::Action::App(message) => {
+            cosmic::Action::App(Message::Arrived(id, Box::new(message)))
+        }
+        other => other,
+    })
+}
+
 impl App {
     /// Decodes the pictures the open note shows that are not decoded yet.
     pub(super) fn load_images(&mut self) {
-        let Some(o) = self.open.as_ref() else {
+        let Some(o) = self.desk.get() else {
             self.x.images.clear();
             return;
         };
-        self.load_images_of(&o.rel.clone(), &o.content.text());
+        let targets = o.text.pictures();
+        self.load_images_of(&o.rel.clone(), &targets);
+        self.x.pictures = targets;
     }
 
     /// The same for the note shown in the Recently deleted view, which has no editor.
@@ -106,20 +139,30 @@ impl App {
         match self.trash_selected() {
             Some(t) => {
                 let rel = notes_core::vault_join(&t.folder, &t.name);
-                let body = t.body.clone();
-                self.load_images_of(&rel, &body);
+                let page = self.config.new_editor.then(|| OnePage::new(&t.body, false));
+                let targets = pictures_of(&t.body);
+                self.x.trash_text = page;
+                self.load_images_of(&rel, &targets);
             }
-            None => self.x.images.clear(),
+            None => {
+                self.x.trash_text = None;
+                self.x.images.clear();
+            }
         }
     }
 
-    fn load_images_of(&mut self, rel: &str, body: &str) {
+    /// Decodes the pictures again if the open note names others now.
+    pub(super) fn follow_pictures(&mut self) {
+        let now = self.desk.get().map(|o| o.text.pictures());
+        if now.unwrap_or_default() != self.x.pictures {
+            self.load_images();
+        }
+    }
+
+    fn load_images_of(&mut self, rel: &str, targets: &[String]) {
         self.x.images.clear();
-        for b in blocks(body) {
-            let Block::Image { target, .. } = b else {
-                continue;
-            };
-            let Some(path) = self.vault.find_attachment(rel, &target) else {
+        for target in targets {
+            let Some(path) = self.vault.find_attachment(rel, target) else {
                 continue;
             };
             if !self.x.img_cache.contains_key(&path) {
@@ -134,31 +177,47 @@ impl App {
                 }
             }
             if let Some(h) = self.x.img_cache.get(&path) {
-                self.x.images.insert(target, h.clone());
+                self.x.images.insert(target.clone(), h.clone());
             }
         }
     }
 
     pub(super) fn paste(&mut self) -> Task<Message> {
-        if self.search_focused || self.open.is_none() {
+        if self.keyboard == Keyboard::Search || self.desk.get().is_none() {
             return Task::none();
         }
-        cosmic::iced::clipboard::read_data::<ClipImage>()
-            .map(|d| cosmic::Action::App(Message::Pasted(d.map(|c| (c.0, c.1)))))
+        let Some(id) = self.begin_paste() else {
+            return Task::none();
+        };
+        if self.has_page() {
+            return arriving(id, super::page::read_clipboard());
+        }
+        // Text wins over a picture of it, where text can be written. The rich view takes only pictures.
+        let read = if self.source_mode() {
+            super::page::read_words_or_picture(read_plain)
+        } else {
+            on_found(read_data::<ClipImage>(), |picture| match picture {
+                Some(ClipImage(bytes, ext)) => {
+                    cosmic::iced::Task::done(Message::Pasted((bytes, ext)))
+                }
+                None => read_plain(),
+            })
+        };
+        arriving(id, read.map(cosmic::Action::App))
     }
 
-    pub(super) fn pasted(&mut self, d: Option<(Vec<u8>, String)>) -> Task<Message> {
-        match d {
-            Some((bytes, ext)) => self.add_pictures(vec![(None, bytes, ext)]),
-            None => {
-                cosmic::iced::clipboard::read().map(|t| cosmic::Action::App(Message::PastedText(t)))
-            }
-        }
+    pub(super) fn pasted(&mut self, (bytes, ext): (Vec<u8>, String)) -> Task<Message> {
+        self.add_pictures(vec![(None, bytes, ext)])
+    }
+
+    pub(super) fn paste_too_slow(&mut self) -> Task<Message> {
+        self.small_failure(crate::fl!("paste-too-slow"))
     }
 
     /// Text from the clipboard goes into the source; the rich view takes only pictures.
     pub(super) fn pasted_text(&mut self, t: Option<String>) -> Task<Message> {
-        match t {
+        match t.map(clean) {
+            Some(t) if !t.is_empty() && self.has_page() => self.paste_text(t),
             Some(t) if self.source_mode() && !t.is_empty() => {
                 self.on_edit(Action::Edit(Edit::Paste(Arc::new(t))))
             }
@@ -167,10 +226,14 @@ impl App {
     }
 
     pub(super) fn pick_image(&mut self) -> Task<Message> {
-        if self.open.is_none() {
+        // Saving first: a new note takes its name from its title then, not while the chooser is up.
+        self.save_now();
+        self.name_left();
+        let Some(rel) = self.open_rel().map(str::to_string) else {
             return Task::none();
-        }
-        cosmic::task::future(async {
+        };
+        self.begin(Slow::Picture, &rel);
+        cosmic::task::future(async move {
             use cosmic::dialog::file_chooser;
             let mut filter = file_chooser::FileFilter::new(&crate::fl!("images"));
             for (m, _) in MIMES {
@@ -181,14 +244,17 @@ impl App {
                 .filter(filter)
                 .open_file()
                 .await;
-            Message::ImagePicked(r.ok().and_then(|resp| resp.url().to_file_path().ok()))
+            let path = r.ok().and_then(|resp| resp.url().to_file_path().ok());
+            Message::ImagePicked(rel, path)
         })
     }
 
-    pub(super) fn image_picked(&mut self, p: Option<PathBuf>) -> Task<Message> {
-        match p {
-            Some(p) => self.dropped(vec![p]),
-            None => Task::none(),
+    /// A picture chosen for a note that is no longer the open one goes nowhere.
+    pub(super) fn image_picked(&mut self, rel: &str, p: Option<PathBuf>) -> Task<Message> {
+        let rel = self.end(Slow::Picture, rel);
+        match p.filter(|_| self.open_rel() == Some(rel.as_str())) {
+            Some(p) => Task::batch([self.dropped(vec![p]), self.give_back()]),
+            None => self.give_back(),
         }
     }
 
@@ -214,6 +280,7 @@ impl App {
             return Task::none();
         };
         let mut lines = Vec::new();
+        let mut refused = None;
         for (stem, bytes, ext) in pics {
             let saved = match stem {
                 Some(s) => self.vault.add_attachment_named(&rel, &s, &bytes, &ext),
@@ -221,70 +288,27 @@ impl App {
             };
             match saved {
                 Ok(a) => lines.push(format!("![[{}]]", a.name)),
-                Err(_) => {
+                Err(e) => {
                     log("saving a picture failed");
-                    self.save_failed = true;
+                    refused = Some(Why::of(&e));
                 }
             }
         }
+        let said = refused.map_or_else(Task::none, |why| self.say_refused(&why));
         if lines.is_empty() {
-            return Task::none();
+            return said;
         }
         log(&format!("{} pictures added", lines.len()));
-        let Some(o) = self.open.as_mut() else {
-            return Task::none();
-        };
-        o.history
-            .record(Kind::Other, Instant::now(), || editing::snap(&o.content));
-        if !o.source {
-            o.content.perform(Action::Move(Motion::DocumentEnd));
-        }
-        let cur = o.content.cursor();
-        let blank = o
-            .content
-            .line(cur.position.line)
-            .is_none_or(|l| l.text.trim().is_empty());
-        o.content.perform(Action::Move(Motion::End));
-        if !blank {
-            o.content.perform(Action::Edit(Edit::Enter));
-        }
-        for l in lines {
-            o.content.perform(Action::Edit(Edit::Paste(Arc::new(l))));
-            o.content.perform(Action::Edit(Edit::Enter));
-        }
-        o.dirty = true;
+        let save = self.change(|t| {
+            t.add_pictures(lines);
+            true
+        });
         self.load_images();
-        self.schedule_save()
+        Task::batch([said, save])
     }
 
     /// Whether the drop target should accept these types.
     pub fn drop_mimes() -> Vec<Cow<'static, str>> {
         vec![Cow::Borrowed("text/uri-list")]
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_uri_list_gives_decoded_local_paths_and_skips_the_rest() {
-        let data = b"# comment\r\nfile:///home/a/My%20pic.png\r\nhttps://example.org/x.png\r\nfile://localhost/tmp/b.jpg\r\n";
-        assert_eq!(
-            paths_of_uri_list(data),
-            vec![
-                PathBuf::from("/home/a/My pic.png"),
-                PathBuf::from("/tmp/b.jpg")
-            ]
-        );
-    }
-
-    #[test]
-    fn clipboard_types_map_to_extensions_and_others_are_refused() {
-        let ok = ClipImage::try_from((vec![1], "image/jpeg".to_string()))
-            .ok()
-            .unwrap();
-        assert_eq!(ok.1, "jpg");
-        assert!(ClipImage::try_from((vec![1], "text/plain".to_string())).is_err());
     }
 }

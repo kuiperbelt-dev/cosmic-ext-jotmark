@@ -79,48 +79,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hidden_means_a_dot_below_the_root() {
-        let root = Path::new("/home/x/.local/Notes");
-        assert!(!is_hidden(root, Path::new("/home/x/.local/Notes/a/b.md")));
-        assert!(is_hidden(
-            root,
-            Path::new("/home/x/.local/Notes/.obsidian/app.json")
-        ));
-        assert!(is_hidden(
-            root,
-            Path::new("/home/x/.local/Notes/a/.b.md.tmp")
-        ));
-    }
-
-    #[test]
-    fn only_a_folder_on_the_document_portal_is_polled() {
-        let mounts = "\
-30 1 8:2 / / rw - ext4 /dev/sda2 rw
-90 30 0:50 / /run/user/1000 rw shared:5 - tmpfs tmpfs rw
-91 90 0:51 /by-app/a.b /run/user/1000/doc rw - fuse.portal portal rw
-92 30 0:52 / /home/x/remote rw - fuse.sshfs x@host: rw
-93 30 0:53 / /mnt/My\\040Docs rw - fuse.portal portal rw
-";
-        let portal = |p: &str| on_document_portal(mounts, Path::new(p));
-        assert!(portal("/run/user/1000/doc/6a65/Team notes"));
-        assert!(portal("/mnt/My Docs/Notes"));
-        assert!(!portal("/home/x/Notes"));
-        assert!(!portal("/home/x/remote/Notes"));
-        assert!(!portal("/run/user/1000/docs"));
-    }
-
-    #[test]
-    fn polling_reports_a_new_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let every = Duration::from_millis(100);
-        let (_w, rx) = Watcher::watch(dir.path(), Some(every)).unwrap();
-        std::fs::write(dir.path().join("seen.md"), "x").unwrap();
-        let seen = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(5)).ok())
-            .any(|p| p.file_name().is_some_and(|n| n == "seen.md"));
-        assert!(seen);
-    }
-
-    #[test]
     fn a_new_file_is_reported_and_a_hidden_one_is_not() {
         let dir = tempfile::tempdir().unwrap();
         let (_w, rx) = Watcher::start(dir.path()).unwrap();

@@ -11,10 +11,29 @@ use cosmic::widget::image::Handle;
 use notes_core::{DeletedFolder, Rename, Trashed};
 
 use super::folders::{FolderEdit, MenuTarget, Moving};
+use super::last::LastAction;
 use super::sync_ops::Removal;
 use super::{Drawer, ImportState};
 use crate::keys;
 use crate::syncing::Picked;
+
+/// What can outlast the naming of a note's file, and names the note by its path when it ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slow {
+    Drag,
+    /// The file chooser for a picture.
+    Picture,
+    /// A move, which saves the note first.
+    Move,
+}
+
+/// A note that something slow was begun with: its path then, and its path now.
+#[derive(Clone, Debug)]
+pub struct Begun {
+    pub what: Slow,
+    pub at: String,
+    pub now: String,
+}
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
@@ -32,7 +51,10 @@ fn about() -> widget::about::About {
         .license_url("https://spdx.org/licenses/GPL-3.0-or-later.html")
         .links([
             (crate::fl!("repository"), REPOSITORY.to_string()),
-            (crate::fl!("support"), format!("{REPOSITORY}/issues")),
+            (
+                crate::fl!("feedback"),
+                cosmic_ext_parts::feedback::feedback_link("jotmark", env!("CARGO_PKG_VERSION")),
+            ),
         ])
 }
 
@@ -48,11 +70,18 @@ pub struct Untagged {
 }
 
 pub struct Extras {
-    pub drawer: Drawer,
+    pub drawer: Option<Drawer>,
+    /// "Some text could not be saved" is up.
+    pub quit_ask: bool,
     pub about: widget::about::About,
     pub import: ImportState,
     /// How many exports were asked for, to tell their answers apart.
     pub import_asks: u64,
+    /// The download folder, and the newest export in it while the import dialog asks for one.
+    pub downloads: Option<std::path::PathBuf>,
+    pub found: Option<notes_core::keep::Found>,
+    /// The zip picked in that dialog was one of several.
+    pub split_pick: bool,
     /// Where COSMIC's shortcuts are; `None` when they cannot be found.
     pub keys: Option<keys::Setup>,
     /// What the Quick Note key does now.
@@ -61,6 +90,15 @@ pub struct Extras {
     pub rename_input: Option<String>,
     /// The note the dialog renames.
     pub rename_of: String,
+    /// The short messages that were shown.
+    #[cfg(test)]
+    pub said: Vec<String>,
+    /// Number of the last paste asked for.
+    pub paste_seq: u64,
+    /// The last paste that was taken back before it came.
+    pub paste_off: Option<u64>,
+    /// The notes that something slow was begun with.
+    pub begun: Vec<Begun>,
     /// Why the typed name was not taken.
     pub rename_error: Option<String>,
     /// The renames that can still be undone, each under the number its toast carries.
@@ -78,7 +116,15 @@ pub struct Extras {
     pub img_cache: HashMap<PathBuf, Handle>,
     /// The open note's pictures by the name or path the note uses.
     pub images: HashMap<String, Handle>,
+    /// The pictures the open note names, as last looked up.
+    pub pictures: Vec<String>,
+    /// The link that is being made or edited.
+    pub link: Option<super::LinkForm>,
+    pub link_text_id: widget::Id,
+    pub link_address_id: widget::Id,
     pub trash: Vec<Trashed>,
+    /// The note shown in the Recently deleted view, for the new editor.
+    pub trash_text: Option<crate::text::OnePage>,
     pub trash_sel: Option<String>,
     pub trash_count: usize,
     /// "Delete for good?" is up, for these notes: name in the trash and time of deletion.
@@ -97,10 +143,12 @@ pub struct Extras {
     /// The new passwords saved, in place of the keyring.
     #[cfg(test)]
     pub stored: Vec<(String, String)>,
+    /// The addresses the desktop was asked to open.
+    #[cfg(test)]
+    pub handed_on: Vec<String>,
     pub sign_in_field: widget::Id,
     /// Where the editor's caret was last reported.
     pub caret: Option<crate::caret::Caret>,
-    pub drawer_first: widget::Id,
     /// When a link in the rich view was last clicked: the click also reaches the block under it.
     pub link_clicked: Option<std::time::Instant>,
     /// The folder name being typed.
@@ -118,18 +166,39 @@ pub struct Extras {
     /// The moves that can still be undone, numbered like the renames; true for a folder.
     pub moves: Vec<(u64, Rename, bool)>,
     pub deleted_folders: Vec<(u64, DeletedFolder)>,
+    /// The last delete or move, while Ctrl+Z is for it.
+    pub last: Option<LastAction>,
+    /// When the Delete button over a note was last pressed.
+    pub delete_clicked: Option<std::time::Instant>,
+    /// While the notes folder is missing because another one took its place: the folder that was open.
+    pub folder_before: Option<notes_core::vault::FolderId>,
+    /// While the notes folder is missing: the notes that were listed, each with its body.
+    pub notes_before: Vec<(String, String)>,
+    /// While the notes folder is missing: typed text waits for it.
+    pub text_kept: bool,
+    /// Counts the notes folders opened, for the timers of their toasts.
+    pub toasts_of: u32,
 }
 
 impl Default for Extras {
     fn default() -> Self {
         Extras {
-            drawer: Drawer::default(),
+            drawer: None,
+            quit_ask: false,
             about: about(),
             import: ImportState::Closed,
             import_asks: 0,
+            downloads: None,
+            found: None,
+            split_pick: false,
             keys: None,
             key_state: None,
             rename_input: None,
+            #[cfg(test)]
+            said: Vec::new(),
+            paste_seq: 0,
+            paste_off: None,
+            begun: Vec::new(),
             rename_of: String::new(),
             rename_error: None,
             renames: Vec::new(),
@@ -143,7 +212,12 @@ impl Default for Extras {
             tag_id: widget::Id::new("notes-tag-input"),
             img_cache: HashMap::new(),
             images: HashMap::new(),
+            pictures: Vec::new(),
+            link: None,
+            link_text_id: widget::Id::new("notes-link-text"),
+            link_address_id: widget::Id::new("notes-link-address"),
             trash: Vec::new(),
+            trash_text: None,
             trash_sel: None,
             trash_count: 0,
             purge_ask: None,
@@ -155,9 +229,10 @@ impl Default for Extras {
             sign_ins: 0,
             #[cfg(test)]
             stored: Vec::new(),
+            #[cfg(test)]
+            handed_on: Vec::new(),
             sign_in_field: widget::Id::new("notes-sign-in"),
             caret: None,
-            drawer_first: widget::Id::new("notes-drawer-first"),
             link_clicked: None,
             folder_edit: None,
             folder_id: widget::Id::new("notes-folder-name"),
@@ -169,6 +244,12 @@ impl Default for Extras {
             drag_over: None,
             moves: Vec::new(),
             deleted_folders: Vec::new(),
+            last: None,
+            delete_clicked: None,
+            folder_before: None,
+            notes_before: Vec::new(),
+            text_kept: false,
+            toasts_of: 0,
         }
     }
 }

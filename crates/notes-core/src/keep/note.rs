@@ -3,13 +3,17 @@
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::Value;
 
+use super::format;
 use crate::markdown;
+use crate::reading::{as_text, as_text_line};
 use crate::vault::file_stem_for;
 
 #[derive(Debug, Default)]
 pub(super) struct KeepNote {
     pub title: String,
     pub text: String,
+    /// How the characters of `text` look, see [`format::looks`].
+    looks: Vec<u8>,
     /// Checklist items: the text and whether it is ticked.
     pub items: Vec<(String, bool)>,
     pub labels: Vec<String>,
@@ -87,9 +91,12 @@ impl KeepNote {
                 labels.push(t);
             }
         }
+        let text = str_of(&v, "textContent").replace("\r\n", "\n");
+        let looks = format::looks(&str_of(&v, "textContentHtml"), &text);
         Some(KeepNote {
             title: one_line(&str_of(&v, "title")),
-            text: str_of(&v, "textContent").replace("\r\n", "\n"),
+            text,
+            looks,
             items: array(&v, "listContent")
                 .iter()
                 .map(|i| (one_line(&str_of(i, "text")), flag(i, "isChecked")))
@@ -143,11 +150,34 @@ impl KeepNote {
         format!("{h:016x}")
     }
 
+    /// The text as Markdown that looks as the text did in Keep.
+    fn text_markdown(&self) -> String {
+        let lines: Vec<String> = self.text.trim_end().split('\n').map(as_text_line).collect();
+        lines.join("\n")
+    }
+
+    /// The text with the bold, italic and struck words it had.
+    fn text_as_formatted(&self) -> String {
+        let mut looks = self.looks.as_slice();
+        let lines: Vec<String> = self
+            .text
+            .trim_end()
+            .split('\n')
+            .map(|line| {
+                let letters = line.chars().filter(|c| !c.is_whitespace()).count();
+                let (own, rest) = looks.split_at(letters.min(looks.len()));
+                looks = rest;
+                format::marked(line, as_text_line(line), own)
+            })
+            .collect();
+        lines.join("\n")
+    }
+
     pub(super) fn file_stem(&self) -> String {
         let first = if !self.title.is_empty() {
             self.title.clone()
         } else {
-            let line = markdown::preview(&self.text, "");
+            let line = markdown::preview(&self.text_markdown(), "");
             if line.is_empty() {
                 self.items
                     .first()
@@ -184,17 +214,17 @@ impl KeepNote {
         }
         let mut blocks: Vec<String> = Vec::new();
         if !self.title.is_empty() {
-            blocks.push(format!("# {}", self.title));
+            blocks.push(format!("# {}", as_text(&self.title)));
         }
-        let text = self.text.trim_end();
+        let text = self.text_as_formatted();
         if !text.is_empty() {
-            blocks.push(text.to_string());
+            blocks.push(text);
         }
         if !self.items.is_empty() {
             let lines: Vec<String> = self
                 .items
                 .iter()
-                .map(|(t, done)| format!("- [{}] {t}", if *done { 'x' } else { ' ' }))
+                .map(|(t, done)| format!("- [{}] {}", if *done { 'x' } else { ' ' }, as_text(t)))
                 .collect();
             blocks.push(lines.join("\n"));
         }
@@ -204,9 +234,14 @@ impl KeepNote {
             .iter()
             .filter(|(u, _)| !self.text.contains(u.as_str()))
             .map(|(u, t)| {
-                let name = t.replace(['[', ']'], "");
-                let name = if name.is_empty() { u } else { &name };
-                format!("[{name}]({})", u.replace(' ', "%20").replace(')', "%29"))
+                let name = t.replace(['[', ']', '\\'], "");
+                let name = if name.is_empty() {
+                    u.clone()
+                } else {
+                    as_text(&name)
+                };
+                let address = u.replace(' ', "%20").replace('(', "%28");
+                format!("[{name}]({})", address.replace(')', "%29"))
             })
             .collect();
         if !links.is_empty() {

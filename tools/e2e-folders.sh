@@ -22,7 +22,7 @@ rclick() { vptr move "$1" "$2"; vptr wait 0.3; vptr rightclick; sleep 0.8; }
 undo_toast() { click "${UNDO_X:-582}" 681; sleep 1; }
 
 # 1. A new folder from the button: the field, a taken name, Escape, then Enter
-click 200 137
+click 211 113
 typed "home"
 keys Return
 sleep 0.5
@@ -30,23 +30,23 @@ shot "$OUTD/folder-taken-$T.png"
 check "a taken name makes nothing" not test -e "$VAULT/home"
 keys Escape
 sleep 0.5
-click 200 137
+click 211 113
 typed "Projects"
 keys Return
 sleep 1
 check "Enter made the folder" test -d "$VAULT/Projects"
-click 63 78
+click 63 71
 sleep 0.8
 
 # 2. Right-click a folder and rename it; the link in another note that names it by path follows
 printf 'See [[Home/Paint colors]].\n' > "$VAULT/Work/Paint link.md"
 sleep 1
-rclick 80 229
+rclick 80 191
 shot "$OUTD/folder-menu-$T.png"
 keys Escape
 check "Escape closed the menu and nothing else" test -d "$VAULT/Home"
-rclick 80 229
-click 148 ${RENAME_Y:-296}
+rclick 80 191
+click 148 ${RENAME_Y:-258}
 sleep 0.8
 shot "$OUTD/folder-rename-$T.png"
 chord ctrl a
@@ -57,6 +57,8 @@ check "the folder has the new name" test -f "$VAULT/House/Kitchen renovation.md"
 check "the nested folder came along" test -f "$VAULT/House/Attic/Old lamps.md"
 check "the old folder is gone" not test -e "$VAULT/Home"
 check "the link by path follows" grep -qx 'See \[\[House/Paint colors\]\].' "$VAULT/Work/Paint link.md"
+# The toast of the renaming would push the next one up.
+click "${TOAST_CLOSE_X:-651}" 681
 shot "$OUTD/folder-renamed-$T.png"
 
 # 3. "Move to…" from a note's menu: the search narrows the list, Enter moves; Undo brings it back
@@ -83,13 +85,13 @@ undo_toast
 check "Undo brought it back" test -f "$VAULT/$C"
 
 # 4. Drag the first note in the list onto a folder
-click 63 78
+click 63 71
 sleep 1
 vptr move 380 195
 vptr wait 0.3
 vptr down
 vptr wait 0.2
-for p in "360 210" "300 250" "200 300" "90 325" "80 327"; do
+for p in "360 210" "300 250" "200 300" "90 269" "80 271"; do
     vptr move $p
     vptr wait 0.15
 done
@@ -101,21 +103,21 @@ undo_toast
 check "Undo brought the dragged note back" test -f "$VAULT/House/Kitchen renovation.md"
 
 # 5. Delete a folder: at once, and Undo brings back every file
-printf 'px' > "$VAULT/House/scrap.bin"
+printf 'px' > "$VAULT/House/loose.bin"
 sleep 1
-rclick 80 229
-click 148 ${DELETE_Y:-378}
+rclick 80 191
+click 148 ${DELETE_Y:-340}
 sleep 1.5
 check "the folder is gone without a question" not test -e "$VAULT/House"
 check "its notes are in Recently deleted" test -f "$VAULT/.trash/Kitchen renovation.md"
 shot "$OUTD/folder-deleted-$T.png"
 undo_toast
 check "Undo put the notes back" test -f "$VAULT/House/Attic/Old lamps.md"
-check "and the other file" test -f "$VAULT/House/scrap.bin"
+check "and the other file" test -f "$VAULT/House/loose.bin"
 check "the pin is still there" grep -qx 'pinned: true' "$VAULT/House/Kitchen renovation.md"
 
 # 6. Edit menu with a folder chosen
-click 80 180
+click 80 151
 sleep 0.5
 click 130 24
 sleep 0.8

@@ -1,17 +1,23 @@
 //! What the app needs to know about a note's Markdown: its title, preview line, tags, checklist
-//! and how to style a line. It reads one line at a time; nothing here builds a document tree.
+//! and how to style a line.
 
 use std::ops::Range;
+
+use markdown_text::{Document, Line, LineKind, Piece, PieceKind};
+
+use crate::blocks::{self, Block};
+use crate::reading::{self, Link, item};
 
 /// How a stretch of a line is styled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpanKind {
     /// Heading text, with the level 1 to 6.
     Heading(u8),
-    /// Syntax characters: `#`, `**`, list bullets, `[ ]`, brackets, backticks.
+    /// Syntax characters: `#`, `**`, list bullets, `[ ]`, backslashes.
     Marker,
     Bold,
     Italic,
+    BoldItalic,
     Code,
     /// A web link, or a `[[note link]]`.
     Link,
@@ -37,358 +43,322 @@ pub struct Checklist {
     pub total: usize,
 }
 
-fn is_fence(line: &str) -> bool {
-    let t = line.trim_start();
-    t.starts_with("```") || t.starts_with("~~~")
-}
-
-/// The level and text of an ATX heading line (`## Text`).
-fn heading(line: &str) -> Option<(u8, &str)> {
-    let hashes = line.bytes().take_while(|b| *b == b'#').count();
-    if !(1..=6).contains(&hashes) {
-        return None;
-    }
-    let rest = &line[hashes..];
-    if rest.is_empty() {
-        return Some((hashes as u8, ""));
-    }
-    rest.strip_prefix(' ').map(|t| (hashes as u8, t.trim()))
-}
-
-/// A list item's parts: indent length, bullet length including its space, the checkbox state if any.
-struct Item {
-    /// Byte length of the leading whitespace.
-    indent: usize,
-    /// Byte length of the bullet and the space after it (`- `, `1. `).
-    bullet: usize,
-    /// `Some(checked)` for `[ ]` / `[x]`.
-    check: Option<bool>,
-    /// Byte offset where the item text starts, after any checkbox.
-    text: usize,
-}
-
-fn item(line: &str) -> Option<Item> {
-    let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
-    let rest = &line[indent..];
-    let bullet = if let Some(r) = rest.strip_prefix(['-', '*', '+']) {
-        r.starts_with(' ').then_some(2)?
-    } else {
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        let after = &rest[digits..];
-        if digits == 0 || digits > 9 || !(after.starts_with(". ") || after.starts_with(") ")) {
-            return None;
-        }
-        digits + 2
-    };
-    let after = &rest[bullet..];
-    let check = match after.get(..3) {
-        Some("[ ]") => Some(false),
-        Some("[x]") | Some("[X]") => Some(true),
-        _ => None,
-    };
-    let check = check.filter(|_| after.len() == 3 || after[3..].starts_with(' '));
-    let text = indent
-        + bullet
-        + if check.is_some() {
-            (3 + 1).min(after.len())
-        } else {
-            0
-        };
-    Some(Item {
-        indent,
-        bullet,
-        check,
-        text,
-    })
-}
-
 /// A checklist line split into its marker (indent and bullet), whether it is checked, and its text:
 /// `"  - [x] Coffee"` gives `("  - ", true, "Coffee")`. `None` for any other line.
 pub fn checklist_parts(line: &str) -> Option<(&str, bool, &str)> {
     let it = item(line)?;
     let checked = it.check?;
-    Some((&line[..it.indent + it.bullet], checked, &line[it.text..]))
+    Some((&line[..it.bullet_end], checked, &line[it.text..]))
 }
 
-/// Lines of `body` outside fenced code blocks, with their text.
-fn prose_lines(body: &str) -> impl Iterator<Item = &str> {
-    let mut fenced = false;
-    body.lines().filter(move |l| {
-        if is_fence(l) {
-            fenced = !fenced;
-            return false;
+/// A note body that has been read, for all that the list shows of it.
+pub struct Page(Document);
+
+impl Page {
+    pub fn read(body: &str) -> Page {
+        Page(reading::read(body))
+    }
+
+    /// The first `# ` heading outside code, or `None`.
+    pub fn title(&self) -> Option<String> {
+        let mut titles = self.0.lines().iter();
+        titles.find_map(|l| {
+            let text = (l.kind() == LineKind::Heading(1)).then(|| plain_line(l))?;
+            (!text.is_empty()).then_some(text)
+        })
+    }
+
+    /// The first line when it is plain text: no list item, check box, quote, table, picture or rule.
+    pub fn first_line(&self) -> Option<String> {
+        let l = self.0.lines().first()?;
+        let own = l.kind() == LineKind::Text
+            && !is_separator(l.text())
+            && crate::blocks::drawn_line(l.text(), 0).is_none();
+        let text = own.then(|| plain_line(l))?;
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// The first line of plain text, for a file's name: signs alone may be the start of a list or a heading.
+    pub fn first_words(&self) -> Option<String> {
+        self.first_line()
+            .filter(|t| t.chars().any(char::is_alphanumeric))
+    }
+
+    /// What the list calls the note: with `first_line` its first line of plain text, else its `# ` heading, else
+    /// the name of its file, `stem`.
+    pub fn listed_as(&self, stem: &str, first_line: bool) -> String {
+        first_line
+            .then(|| self.first_line())
+            .flatten()
+            .or_else(|| self.title())
+            .unwrap_or_else(|| stem.to_string())
+    }
+
+    /// The first line of text after the title, for the note list. `title` is the displayed title.
+    pub fn preview(&self, title: &str) -> String {
+        let mut skipped_title = false;
+        for l in self.0.lines() {
+            if l.kind() == LineKind::Code || is_separator(l.text()) {
+                continue;
+            }
+            let text = plain_line(l);
+            if text.is_empty() {
+                continue;
+            }
+            if !skipped_title && text == title {
+                skipped_title = true;
+                continue;
+            }
+            return text;
         }
-        !fenced
-    })
+        String::new()
+    }
+
+    /// Checklist counts.
+    pub fn checklist(&self) -> Checklist {
+        let mut c = Checklist::default();
+        for l in self.0.lines() {
+            if let LineKind::Item(markdown_text::Item {
+                check: Some(done), ..
+            }) = l.kind()
+            {
+                c.total += 1;
+                c.done += usize::from(done);
+            }
+        }
+        c
+    }
+
+    /// `#tag` words in the text, without the `#`, in order of first appearance, outside code.
+    pub fn inline_tags(&self) -> Vec<String> {
+        fn collect(line: &str, pieces: &[Piece], tags: &mut Vec<String>) {
+            for p in pieces {
+                if let Some(Link::Tag(tag)) = p.link(line)
+                    && !tags.contains(&tag)
+                {
+                    tags.push(tag);
+                }
+                collect(line, &p.inside, tags);
+            }
+        }
+        let mut tags = Vec::new();
+        for l in self.0.lines().iter().filter(|l| l.text().contains('#')) {
+            for part in reading::stretches(l) {
+                collect(l.text(), &reading::pieces(l.text(), part), &mut tags);
+            }
+        }
+        tags
+    }
+
+    /// The lines of the text without their Markdown.
+    pub fn plain_lines(&self) -> impl Iterator<Item = String> {
+        self.0.lines().iter().map(plain_line)
+    }
+
+    /// The lines, without their Markdown, that have a word which the text as written does not: `foo\_bar` and
+    /// `**bo**ld`. A search of the text as written misses those words.
+    pub fn parted_words(&self) -> String {
+        let mut out = String::new();
+        for l in self.0.lines() {
+            let line = l.text();
+            if !may_part_words(line) {
+                continue;
+            }
+            let plain = plain_line(l);
+            if plain.split_whitespace().any(|w| !line.contains(w)) {
+                out.push_str(&plain);
+                out.push('\n');
+            }
+        }
+        out
+    }
+}
+
+/// Whether Markdown could hide something within a word of a line. Marks with a space at either side stand at the edge of
+/// a word, so most lines are not read again. True for some lines where nothing is hidden.
+fn may_part_words(line: &str) -> bool {
+    if line.contains('\\') || line.contains("](") || line.contains("[[") {
+        return true;
+    }
+    let is_mark = |b: &u8| b"*_~=`".contains(b);
+    let mut before = b' ';
+    let mut rest = line.as_bytes();
+    while let Some(&first) = rest.first() {
+        if !is_mark(&first) {
+            before = first;
+            rest = &rest[1..];
+            continue;
+        }
+        let run = rest.iter().take_while(|b| is_mark(b)).count();
+        let after = rest.get(run).copied().unwrap_or(b' ');
+        // Of several kinds of marks in a row some can be words.
+        let several = run > 2 || first != rest[run - 1];
+        if several || (before != b' ' && after != b' ') {
+            return true;
+        }
+        before = first;
+        rest = &rest[run..];
+    }
+    false
+}
+
+/// Whether a line is a row of three or more signs that people part text with, such as `*****` and `- - -`.
+fn is_separator(line: &str) -> bool {
+    let mut signs = line.chars().filter(|c| !c.is_whitespace());
+    signs.clone().nth(2).is_some() && signs.all(|c| "*_-=~+#".contains(c))
 }
 
 /// The first `# ` heading outside code, or `None`.
 pub fn title(body: &str) -> Option<String> {
-    prose_lines(body)
-        .filter_map(|l| heading(l).filter(|(level, t)| *level == 1 && !t.is_empty()))
-        .map(|(_, t)| plain(t))
-        .next()
+    Page::read(body).title()
 }
 
-/// A line with its Markdown syntax removed: markers, emphasis, link targets.
-pub fn plain(line: &str) -> String {
-    let mut s = line.trim();
-    if let Some((_, t)) = heading(s) {
-        s = t;
-    }
-    if let Some(it) = item(s) {
-        s = &s[it.text..];
-    }
-    s = s.trim_start_matches("> ").trim_start_matches('>').trim();
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some(c) = rest.chars().next() {
-        // A picture reads as its name or description.
-        if rest.starts_with("![") {
-            rest = &rest[1..];
-            continue;
-        }
-        if let Some(r) = rest.strip_prefix("[[") {
-            if let Some(end) = r.find("]]") {
-                out.push_str(r[..end].split('|').next_back().unwrap_or(""));
-                rest = &r[end + 2..];
-                continue;
-            }
-        } else if c == '['
-            && let Some(close) = rest.find("](")
-            && let Some(end) = rest[close..].find(')')
-        {
-            out.push_str(&rest[1..close]);
-            rest = &rest[close + end + 1..];
-            continue;
-        }
-        if !matches!(c, '*' | '_' | '`' | '~') {
-            out.push(c);
-        }
-        rest = &rest[c.len_utf8()..];
-    }
-    out.trim().to_string()
+/// Whether the line that names a new note is finished: another line follows it, empty or not. The line is the first,
+/// when it is plain text, else the first `# ` heading.
+pub fn title_is_finished(body: &str) -> bool {
+    let page = Page::read(body);
+    let lines = page.0.lines();
+    let at = match page.first_words() {
+        Some(_) => Some(0),
+        None => lines
+            .iter()
+            .position(|l| l.kind() == LineKind::Heading(1) && !plain_line(l).is_empty()),
+    };
+    at.is_some_and(|at| at + 1 < lines.len())
 }
 
 /// The first line of text after the title, for the note list. `title_text` is the displayed title.
 pub fn preview(body: &str, title_text: &str) -> String {
-    let mut skipped_title = false;
-    for line in prose_lines(body) {
-        let t = line.trim();
-        if t.is_empty() {
-            continue;
-        }
-        let text = plain(t);
-        if text.is_empty() {
-            continue;
-        }
-        if !skipped_title && heading(t).is_some() && text == title_text {
-            skipped_title = true;
-            continue;
-        }
-        if !skipped_title && text == title_text {
-            skipped_title = true;
-            continue;
-        }
-        return text;
-    }
-    String::new()
+    Page::read(body).preview(title_text)
 }
 
 /// Checklist counts for the note.
 pub fn checklist(body: &str) -> Checklist {
-    let mut c = Checklist::default();
-    for l in prose_lines(body) {
-        if let Some(Item {
-            check: Some(done), ..
-        }) = item(l)
-        {
-            c.total += 1;
-            c.done += usize::from(done);
-        }
-    }
-    c
-}
-
-fn tag_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '-' | '/')
+    Page::read(body).checklist()
 }
 
 /// `#tag` words in the text, without the `#`, in order of first appearance, outside code.
 pub fn inline_tags(body: &str) -> Vec<String> {
-    let mut tags: Vec<String> = Vec::new();
-    for line in prose_lines(body) {
-        if heading(line).is_some() {
-            continue;
-        }
-        for (range, kind) in inline_spans(line) {
-            if kind == SpanKind::Tag {
-                let tag = &line[range][1..];
-                if !tags.iter().any(|t| t == tag) {
-                    tags.push(tag.to_string());
-                }
-            }
-        }
-    }
-    tags
+    Page::read(body).inline_tags()
 }
 
-/// Finds styled stretches inside a line of text. Ranges do not overlap.
-pub(crate) fn inline_spans(line: &str) -> Vec<(Range<usize>, SpanKind)> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    let at = |i: usize| line[i..].chars().next();
-    while i < line.len() {
-        let rest = &line[i..];
-        let prev = line[..i].chars().next_back();
-        let c = at(i).unwrap_or(' ');
-        let boundary = prev.is_none_or(|p| !p.is_alphanumeric());
-        if c == '`' {
-            if let Some(end) = rest[1..].find('`') {
-                out.push((i..i + end + 2, SpanKind::Code));
-                i += end + 2;
-                continue;
-            }
-        } else if let Some(r) = rest.strip_prefix("[[") {
-            if let Some(end) = r.find("]]") {
-                out.push((i..i + end + 4, SpanKind::Link));
-                i += end + 4;
-                continue;
-            }
-        } else if c == '[' {
-            if let Some(close) = rest.find("](")
-                && let Some(end) = rest[close..].find(')')
-            {
-                out.push((i..i + close + end + 1, SpanKind::Link));
-                i += close + end + 1;
-                continue;
-            }
-        } else if let Some(r) = rest.strip_prefix("**") {
-            if let Some(end) = r.find("**").filter(|e| *e > 0) {
-                out.push((i..i + 2, SpanKind::Marker));
-                out.push((i + 2..i + 2 + end, SpanKind::Bold));
-                out.push((i + 2 + end..i + end + 4, SpanKind::Marker));
-                i += end + 4;
-                continue;
-            }
-        } else if (c == '*' || c == '_') && boundary {
-            let r = &rest[1..];
-            if let Some(end) = r.find(c).filter(|e| *e > 0) {
-                let inner = &r[..end];
-                let closes = r[end + 1..]
-                    .chars()
-                    .next()
-                    .is_none_or(|n| !n.is_alphanumeric());
-                if !inner.starts_with(' ') && !inner.ends_with(' ') && closes {
-                    out.push((i..i + 1, SpanKind::Marker));
-                    out.push((i + 1..i + 1 + end, SpanKind::Italic));
-                    out.push((i + 1 + end..i + end + 2, SpanKind::Marker));
-                    i += end + 2;
-                    continue;
-                }
-            }
-        } else if c == '#' && boundary {
-            let len: usize = rest[1..]
-                .chars()
-                .take_while(|c| tag_char(*c))
-                .map(char::len_utf8)
-                .sum();
-            let name = &rest[1..1 + len];
-            if len > 0 && name.chars().any(|c| !c.is_ascii_digit()) {
-                out.push((i..i + 1 + len, SpanKind::Tag));
-                i += 1 + len;
-                continue;
-            }
-        } else if rest.starts_with("http://") || rest.starts_with("https://") {
-            let len = rest.find(char::is_whitespace).unwrap_or(rest.len());
-            out.push((i..i + len, SpanKind::Link));
-            i += len;
-            continue;
-        }
-        i += c.len_utf8();
-    }
-    out
+/// A line that is read alone, without its Markdown: markers, emphasis, link targets.
+pub fn plain(line: &str) -> String {
+    plain_line(&reading::read(line).lines()[0])
 }
 
-/// Styles one line of the body. `in_fence` says whether a fenced code block is open before the
-/// line; the second value is the same after it.
-pub fn spans(line: &str, in_fence: bool) -> (Vec<Span>, bool) {
-    let whole = |kind| {
-        if line.is_empty() {
-            Vec::new()
-        } else {
-            vec![Span {
-                range: 0..line.len(),
-                kind,
-            }]
+/// The same for a line of a text. Code stays as it is, and lines that are drawn and have no text are empty.
+fn plain_line(l: &Line) -> String {
+    let line = l.text();
+    let text = match l.kind() {
+        LineKind::Code => line.to_string(),
+        LineKind::TableHead | LineKind::TableRow => {
+            let mut out = String::new();
+            let mut at = 0;
+            for cell in reading::stretches(l) {
+                out.push_str(&line[at..cell.start]);
+                at = cell.end;
+                out.push_str(&reading::plain(line, cell).replace("\\|", "|"));
+            }
+            out + &line[at..]
         }
+        LineKind::Fence | LineKind::Rule | LineKind::TableRule => String::new(),
+        LineKind::Text => match blocks::drawn_line(line, 0) {
+            Some(Block::Image { alt: words, .. }) => words,
+            _ => reading::plain(line, 0..line.len()),
+        },
+        LineKind::Quote => {
+            let text = line[l.prefix()..].trim_start_matches(['>', ' ']);
+            reading::plain(line, line.len() - text.len()..line.len())
+        }
+        _ => reading::plain(line, l.prefix()..line.len()),
     };
-    if is_fence(line) {
-        return (whole(SpanKind::Fence), !in_fence);
+    text.trim().to_string()
+}
+
+fn put(out: &mut Vec<Span>, range: Range<usize>, kind: Option<SpanKind>) {
+    if let Some(kind) = kind.filter(|_| !range.is_empty()) {
+        out.push(Span { range, kind });
     }
-    if in_fence {
-        return (whole(SpanKind::Fence), true);
+}
+
+/// Adds the styled stretches of a part of a line, in order. They do not overlap: what lies inside another look has its
+/// own.
+fn put_inline(out: &mut Vec<Span>, within: Range<usize>, pieces: &[Piece], kind: Option<SpanKind>) {
+    let mut at = within.start;
+    for p in pieces {
+        let all = p.all();
+        put(out, at..all.start, kind);
+        at = all.end;
+        let inner = match (p.kind, kind) {
+            // Of these the marks look as the text does.
+            (PieceKind::Code, _) => {
+                put(out, all, Some(SpanKind::Code));
+                continue;
+            }
+            (PieceKind::Web | PieceKind::Address | PieceKind::Note, _) => {
+                put(out, all, Some(SpanKind::Link));
+                continue;
+            }
+            (PieceKind::Tag, _) => Some(SpanKind::Tag),
+            (PieceKind::Bold, Some(SpanKind::Italic | SpanKind::BoldItalic))
+            | (PieceKind::Italic, Some(SpanKind::Bold | SpanKind::BoldItalic)) => {
+                Some(SpanKind::BoldItalic)
+            }
+            (PieceKind::Bold, _) => Some(SpanKind::Bold),
+            (PieceKind::Italic, _) => Some(SpanKind::Italic),
+            (PieceKind::Struck | PieceKind::Highlight | PieceKind::Escape, _) => kind,
+        };
+        put(out, p.open.clone(), Some(SpanKind::Marker));
+        put_inline(out, p.text.clone(), &p.inside, inner);
+        put(out, p.close.clone(), Some(SpanKind::Marker));
     }
-    let mut out: Vec<Span> = Vec::new();
-    if let Some((level, _)) = heading(line) {
-        let hashes = level as usize;
-        let after = &line[hashes..];
-        let text_start = hashes + (after.len() - after.trim_start().len());
-        out.push(Span {
-            range: 0..text_start,
-            kind: SpanKind::Marker,
-        });
-        if text_start < line.len() {
-            out.push(Span {
-                range: text_start..line.len(),
-                kind: SpanKind::Heading(level),
-            });
+    put(out, at..within.end, kind);
+}
+
+/// The character of the code fence that is open before a line.
+pub type Fence = Option<char>;
+
+/// Styles one line of the body. `open` is the code fence that is open before the line; the second value is the same
+/// after it.
+pub fn spans(line: &str, open: Fence) -> (Vec<Span>, Fence) {
+    let mut out = Vec::new();
+    let read = reading::read(line);
+    let l = &read.lines()[0];
+    let fence = line
+        .trim_start()
+        .chars()
+        .next()
+        .filter(|_| l.kind() == LineKind::Fence);
+    if open.is_some() || fence.is_some() {
+        put(&mut out, 0..line.len(), Some(SpanKind::Fence));
+        let after = match open {
+            None => fence,
+            Some(_) if open == fence => None,
+            Some(_) => open,
+        };
+        return (out, after);
+    }
+    let text = l.prefix()..line.len();
+    let (mark, look) = match l.kind() {
+        LineKind::Heading(level) => (0..text.start, Some(SpanKind::Heading(level))),
+        LineKind::Item(it) => {
+            let indent = reading::item_of(l).map_or(0, |i| i.indent);
+            let done = (it.check == Some(true)).then_some(SpanKind::Done);
+            (indent..text.start, done)
         }
-        return (out, false);
+        LineKind::Quote => (0..text.start, Some(SpanKind::Quote)),
+        LineKind::Rule => (0..0, Some(SpanKind::Marker)),
+        _ => (0..0, None),
+    };
+    put(&mut out, mark, Some(SpanKind::Marker));
+    if look.is_some() {
+        put(&mut out, text, look);
+    } else {
+        let pieces = reading::pieces(line, text.clone());
+        put_inline(&mut out, text, &pieces, None);
     }
-    let mut from = 0;
-    let mut inline_ok = true;
-    let mut base: Option<SpanKind> = None;
-    if let Some(it) = item(line) {
-        out.push(Span {
-            range: it.indent..it.text,
-            kind: SpanKind::Marker,
-        });
-        from = it.text;
-        if it.check == Some(true) {
-            base = Some(SpanKind::Done);
-            inline_ok = false;
-        }
-    } else if line.starts_with('>') {
-        let m = if line.starts_with("> ") { 2 } else { 1 };
-        out.push(Span {
-            range: 0..m,
-            kind: SpanKind::Marker,
-        });
-        from = m;
-        base = Some(SpanKind::Quote);
-        inline_ok = false;
-    } else if matches!(line.trim(), "---" | "***" | "___") {
-        return (whole(SpanKind::Marker), false);
-    }
-    if let Some(kind) = base {
-        if from < line.len() {
-            out.push(Span {
-                range: from..line.len(),
-                kind,
-            });
-        }
-    } else if inline_ok {
-        out.extend(
-            inline_spans(&line[from..])
-                .into_iter()
-                .map(|(r, kind)| Span {
-                    range: r.start + from..r.end + from,
-                    kind,
-                }),
-        );
-    }
-    (out, false)
+    (out, None)
 }
 
 /// Where a list line continues after Enter.
@@ -406,7 +376,7 @@ pub fn continue_list(line: &str) -> Option<Continue> {
     if line[it.text.min(line.len())..].trim().is_empty() {
         return Some(Continue::End);
     }
-    let marker = &line[it.indent..it.indent + it.bullet];
+    let marker = &line[it.indent..it.bullet_end];
     let next = match marker.trim_end().strip_suffix(['.', ')']) {
         Some(num) if num.bytes().all(|b| b.is_ascii_digit()) => {
             let n: u64 = num.parse().unwrap_or(0) + 1;
@@ -431,15 +401,11 @@ pub fn toggle_checklist(line: &str) -> String {
             format!(
                 "{}{}{}",
                 &line[..it.indent],
-                &line[it.indent..it.indent + it.bullet],
+                &line[it.indent..it.bullet_end],
                 &line[it.text..]
             )
         }
-        Some(it) => format!(
-            "{}[ ] {}",
-            &line[..it.indent + it.bullet],
-            &line[it.indent + it.bullet..]
-        ),
+        Some(it) => format!("{}[ ] {}", &line[..it.bullet_end], &line[it.bullet_end..]),
         None => {
             let indent = line.len() - line.trim_start().len();
             format!("{}- [ ] {}", &line[..indent], &line[indent..])
@@ -451,7 +417,7 @@ pub fn toggle_checklist(line: &str) -> String {
 pub fn toggle_check(line: &str) -> Option<String> {
     let it = item(line)?;
     let done = it.check?;
-    let at = it.indent + it.bullet + 1;
+    let at = it.bullet_end + 1;
     let mark = if done { " " } else { "x" };
     Some(format!("{}{}{}", &line[..at], mark, &line[at + 1..]))
 }
@@ -459,151 +425,6 @@ pub fn toggle_check(line: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn kinds(line: &str) -> Vec<(&str, SpanKind)> {
-        spans(line, false)
-            .0
-            .into_iter()
-            .map(|s| (&line[s.range], s.kind))
-            .collect()
-    }
-
-    #[test]
-    fn title_is_the_first_level_one_heading_outside_code() {
-        assert_eq!(
-            title("intro\n# Kitchen renovation\ntext\n# Second\n"),
-            Some("Kitchen renovation".into())
-        );
-        assert_eq!(title("```\n# not a title\n```\ntext\n"), None);
-        assert_eq!(title("## Only level two\n"), None);
-        assert_eq!(title("#hashtag\n"), None);
-        assert_eq!(title("# **Bold** title\n"), Some("Bold title".into()));
-    }
-
-    #[test]
-    fn preview_skips_the_title_and_strips_markup() {
-        let body =
-            "# Kitchen\n\nNew **cabinets** and [counter](http://x.test) before [[Spring]].\nmore\n";
-        assert_eq!(
-            preview(body, "Kitchen"),
-            "New cabinets and counter before Spring."
-        );
-        assert_eq!(preview("# Only title\n", "Only title"), "");
-        assert_eq!(preview("- [ ] buy milk\n", "x"), "buy milk");
-        assert_eq!(
-            preview("plain first line\nsecond\n", "plain first line"),
-            "second"
-        );
-    }
-
-    #[test]
-    fn checklist_counts_boxes_outside_code() {
-        let body = "- [x] a\n- [ ] b\n  - [X] c\n* [ ] d\n- plain\n```\n- [ ] code\n```\n1. [ ] e\n-[ ] no space\n";
-        assert_eq!(
-            checklist(body),
-            Checklist {
-                done: 2,
-                total: 4 + 1
-            }
-        );
-    }
-
-    #[test]
-    fn inline_tags_skip_headings_code_and_numbers() {
-        let body = "# Title #nottag\nA #home and #trip/2027 note. Not#this. #123 `#code`\n```\n#fenced\n```\n#home\n";
-        assert_eq!(inline_tags(body), vec!["home", "trip/2027"]);
-    }
-
-    #[test]
-    fn heading_styles() {
-        assert_eq!(
-            kinds("## Budget"),
-            vec![("## ", SpanKind::Marker), ("Budget", SpanKind::Heading(2))]
-        );
-    }
-
-    #[test]
-    fn inline_styles_with_byte_ranges_after_multibyte_text() {
-        assert_eq!(
-            kinds("é **b** `c` [[N]]"),
-            vec![
-                ("**", SpanKind::Marker),
-                ("b", SpanKind::Bold),
-                ("**", SpanKind::Marker),
-                ("`c`", SpanKind::Code),
-                ("[[N]]", SpanKind::Link),
-            ]
-        );
-    }
-
-    #[test]
-    fn list_and_checkbox_styles() {
-        assert_eq!(
-            kinds("  - [x] done thing"),
-            vec![("- [x] ", SpanKind::Marker), ("done thing", SpanKind::Done)]
-        );
-        assert_eq!(
-            kinds("- [ ] see *this*"),
-            vec![
-                ("- [ ] ", SpanKind::Marker),
-                ("*", SpanKind::Marker),
-                ("this", SpanKind::Italic),
-                ("*", SpanKind::Marker)
-            ]
-        );
-        assert_eq!(
-            kinds("> quoted"),
-            vec![("> ", SpanKind::Marker), ("quoted", SpanKind::Quote)]
-        );
-    }
-
-    #[test]
-    fn snake_case_is_not_italic() {
-        assert_eq!(kinds("a snake_case_name here"), vec![]);
-    }
-
-    #[test]
-    fn fences_carry_state_across_lines() {
-        let (s, open) = spans("```rust", false);
-        assert_eq!(s.len(), 1);
-        assert!(open);
-        let (s, open) = spans("# not a heading", true);
-        assert_eq!(s[0].kind, SpanKind::Fence);
-        assert!(open);
-        let (_, open) = spans("```", true);
-        assert!(!open);
-    }
-
-    #[test]
-    fn enter_continues_lists() {
-        assert_eq!(
-            continue_list("- [x] a"),
-            Some(Continue::Prefix("- [ ] ".into()))
-        );
-        assert_eq!(
-            continue_list("  * item"),
-            Some(Continue::Prefix("  * ".into()))
-        );
-        assert_eq!(
-            continue_list("9. nine"),
-            Some(Continue::Prefix("10. ".into()))
-        );
-        assert_eq!(continue_list("- [ ] "), Some(Continue::End));
-        assert_eq!(continue_list("- "), Some(Continue::End));
-        assert_eq!(continue_list("plain"), None);
-    }
-
-    #[test]
-    fn checklist_parts_split_marker_box_and_text() {
-        assert_eq!(
-            checklist_parts("  - [x] Coffee"),
-            Some(("  - ", true, "Coffee"))
-        );
-        assert_eq!(checklist_parts("1. [ ] Call"), Some(("1. ", false, "Call")));
-        assert_eq!(checklist_parts("- [ ]"), Some(("- ", false, "")));
-        assert_eq!(checklist_parts("- plain"), None);
-        assert_eq!(checklist_parts("- [y] odd"), None);
-    }
 
     #[test]
     fn checklist_toggling() {

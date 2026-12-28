@@ -38,19 +38,19 @@ sleep 3
 sync_now() {
     chord ctrl comma
     sleep 1
-    click "${SYNCNOW_X:-740}" "${SYNCNOW_Y:-426}"
+    click "${SYNCNOW_X:-989}" "${SYNCNOW_Y:-448}"
 }
 
 # Connect, as in e2e-m4.sh
 chord ctrl comma
 sleep 1.5
-click "${URL_X:-850}" "${URL_Y:-378}"
+click "${URL_X:-943}" "${URL_Y:-394}"
 typed "$URL"
-click "${USER_X:-850}" "${USER_Y:-502}"
+click "${USER_X:-943}" "${USER_Y:-489}"
 typed "kit"
-click "${PASS_X:-850}" "${PASS_Y:-576}"
+click "${PASS_X:-943}" "${PASS_Y:-539}"
 typed "app-pass-1"
-click "${CONNECT_X:-727}" "${CONNECT_Y:-620}"
+click "${CONNECT_X:-992}" "${CONNECT_Y:-589}"
 check "the first sync ran" wait_for "$WORK/app.log" "sync done" 20
 sleep 1.5
 chord ctrl comma

@@ -1,0 +1,85 @@
+//! A paste from the moment it is asked for until it is in the note. The clipboard's owner can take seconds, and the
+//! person goes on meanwhile.
+
+use cosmic::app::Task;
+
+use super::page::PageMsg;
+use super::{App, Message, log};
+use crate::fl;
+use crate::pending::kept;
+
+impl App {
+    /// Remembers the open note and the place in it for a paste. `None` without a note.
+    pub(super) fn begin_paste(&mut self) -> Option<u64> {
+        let o = self.desk.get_mut()?;
+        self.x.paste_seq += 1;
+        let id = self.x.paste_seq;
+        // What is typed from here on is a step of undo of its own.
+        o.text.end_undo_run();
+        o.pastes.add(id, o.text.body(), o.text.selection());
+        Some(id)
+    }
+
+    /// Ctrl+Z after Ctrl+V, before anything has come: the paste is not wanted.
+    pub(super) fn cancel_paste(&mut self) -> bool {
+        let Some(o) = self.desk.get_mut().filter(|o| !o.pastes.is_empty()) else {
+            return false;
+        };
+        let off = o.pastes.cancel(&o.text.body());
+        if off.is_some() {
+            self.x.paste_off = off;
+        }
+        off.is_some()
+    }
+
+    /// What a paste that was asked for as `id` has come to.
+    pub(super) fn arrived(&mut self, id: u64, message: Message) -> Task<Message> {
+        match message {
+            Message::PasteSlow => {
+                self.desk.forget_paste(id);
+                return self.on_message(message);
+            }
+            Message::PastedText(None) | Message::Page(PageMsg::Pasted(None)) => {
+                self.desk.forget_paste(id);
+                return Task::none();
+            }
+            _ => {}
+        }
+        let Some(paste) = self.desk.get_mut().and_then(|o| o.pastes.take(id)) else {
+            // Of one that was taken back, nothing is said.
+            if self.x.paste_off == Some(id) {
+                return Task::none();
+            }
+            log("a paste came for a note that is not open");
+            self.desk.forget_paste(id);
+            return self.small_failure(fl!("paste-note-left"));
+        };
+        let Some(o) = self.desk.get_mut() else {
+            return Task::none();
+        };
+        let before = o.text.body();
+        let user = o.text.selection();
+        // A note that no one writes in takes it at its end.
+        let place = user.map(|user| paste.place(&before, user));
+        if let Some((place, _)) = place {
+            o.text.select_span(place);
+        }
+        o.text.end_undo_run();
+        self.popup = None;
+        let task = self.on_message(message);
+        if let Some(o) = self.desk.get_mut() {
+            let after = o.text.body();
+            if let (Some(user), Some((place, keep))) = (user, place) {
+                if after == before {
+                    o.text.select_span(user);
+                } else if keep {
+                    let (before, after) = (before.len(), after.len());
+                    o.text.select_span(kept(user, place, before, after));
+                }
+            }
+            o.text.end_undo_run();
+            o.pastes.go_on(&after, o.text.caret_span());
+        }
+        task
+    }
+}

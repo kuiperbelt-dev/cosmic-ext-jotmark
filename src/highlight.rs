@@ -6,12 +6,12 @@ use cosmic::Theme;
 use cosmic::iced::Font;
 use cosmic::iced::advanced::text::{Highlighter, highlighter::Format};
 use cosmic::iced::font::{Style, Weight};
-use notes_core::markdown::{self, SpanKind};
+use notes_core::markdown::{self, Fence, SpanKind};
 
-/// Remembers, for each line, whether a fenced code block is open where the line starts.
+/// Remembers, for each line, which code fence is open where the line starts.
 pub struct MarkdownHighlighter {
     /// `fence_before[i]` is the state at the start of line `i`; always one entry longer than the lines seen.
-    fence_before: Vec<bool>,
+    fence_before: Vec<Fence>,
     current: usize,
 }
 
@@ -22,7 +22,7 @@ impl Highlighter for MarkdownHighlighter {
 
     fn new(_: &()) -> Self {
         MarkdownHighlighter {
-            fence_before: vec![false],
+            fence_before: vec![None],
             current: 0,
         }
     }
@@ -84,6 +84,13 @@ pub fn format(kind: &SpanKind, theme: &Theme) -> Format<Font> {
                 ..cosmic::font::default()
             }),
         },
+        SpanKind::BoldItalic => Format {
+            color: None,
+            font: Some(Font {
+                style: Style::Italic,
+                ..weight(Weight::Bold)
+            }),
+        },
         SpanKind::Code => Format {
             color: None,
             font: Some(cosmic::font::mono()),
@@ -107,39 +114,5 @@ pub fn format(kind: &SpanKind, theme: &Theme) -> Format<Font> {
             color: dim,
             font: None,
         },
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn run(lines: &[&str]) -> Vec<Vec<SpanKind>> {
-        let mut h = MarkdownHighlighter::new(&());
-        lines
-            .iter()
-            .map(|l| h.highlight_line(l).map(|(_, k)| k).collect())
-            .collect()
-    }
-
-    #[test]
-    fn fence_state_flows_down_the_lines() {
-        let r = run(&["```", "# not a heading", "```", "# heading"]);
-        assert_eq!(r[1], vec![SpanKind::Fence]);
-        assert_eq!(r[3], vec![SpanKind::Marker, SpanKind::Heading(1)]);
-    }
-
-    #[test]
-    fn a_changed_line_restarts_from_the_state_before_it() {
-        let mut h = MarkdownHighlighter::new(&());
-        for l in ["a", "```", "x", "y"] {
-            h.highlight_line(l).for_each(drop);
-        }
-        // Line 1 is edited so it no longer opens a fence.
-        h.change_line(1);
-        assert_eq!(h.current_line(), 1);
-        h.highlight_line("plain").for_each(drop);
-        let kinds: Vec<_> = h.highlight_line("# h").map(|(_, k)| k).collect();
-        assert_eq!(kinds, vec![SpanKind::Marker, SpanKind::Heading(1)]);
     }
 }

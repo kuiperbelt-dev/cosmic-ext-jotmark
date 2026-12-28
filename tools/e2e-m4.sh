@@ -46,14 +46,14 @@ K="$VAULT/Home/Kitchen renovation.md"
 chord ctrl comma
 sleep 1.5
 shot "$OUTD/m4-settings-empty.png"
-click "${URL_X:-850}" "${URL_Y:-378}"
+click "${URL_X:-943}" "${URL_Y:-385}"
 typed "$URL"
-click "${USER_X:-850}" "${USER_Y:-483}"
+click "${USER_X:-943}" "${USER_Y:-479}"
 typed "kit"
-click "${PASS_X:-850}" "${PASS_Y:-558}"
+click "${PASS_X:-943}" "${PASS_Y:-530}"
 typed "app-pass-1"
 shot "$OUTD/m4-settings-filled.png"
-click "${CONNECT_X:-727}" "${CONNECT_Y:-601}"
+click "${CONNECT_X:-992}" "${CONNECT_Y:-604}"
 check "the first sync ran" wait_for "$WORK/app.log" "sync done" 20
 sleep 1.5
 check "the notes are on the server" test -f "$SERVED/Home/Kitchen renovation.md"
@@ -69,7 +69,7 @@ sed -i 's/^New cabinets and counter before spring/New cabinets, sink and counter
 sleep 1
 chord ctrl comma
 sleep 1
-click "${SYNCNOW_X:-740}" "${SYNCNOW_Y:-426}"
+click "${SYNCNOW_X:-989}" "${SYNCNOW_Y:-448}"
 chord ctrl comma
 check "the merge ran" wait_for "$WORK/app.log" "1 merged" 20
 sleep 2
@@ -77,12 +77,12 @@ check "both changes are in the note" grep -q 'sink and counter' "$K"
 check "the checked item came over" grep -q '\- \[x\] Pick a counter sample' "$K"
 check "the server has the merge" cmp -s "$K" "$SERVED/Home/Kitchen renovation.md"
 shot "$OUTD/m4-merged.png"
-click "${SHOW_X:-892}" "${SHOW_Y:-168}"
+click "${SHOW_X:-892}" "${SHOW_Y:-$(by_editor 168 208)}"
 check "Show lists the change from the other device" wait_for "$WORK/app.log" "merged changes shown: 1" 5
 sleep 0.5
 shot "$OUTD/m4-merged-show.png"
 # Undo puts this computer's version back and keeps the other as a conflict to decide on
-click "${UNDO_X:-972}" "${UNDO_Y:-168}"
+click "${UNDO_X:-972}" "${UNDO_Y:-$(by_editor 168 208)}"
 sleep 2
 check "Undo put this computer's version back" grep -q '\- \[ \] Pick a counter sample' "$K"
 check "the other version is a conflict file" ls "$VAULT/Home/Kitchen renovation (conflict "*.md
@@ -99,7 +99,7 @@ sed -i 's/^Technician can come Tuesday morning\./Technician can come Thursday af
 sleep 1
 chord ctrl comma
 sleep 1
-click "${SYNCNOW_X:-740}" "${SYNCNOW_Y:-426}"
+click "${SYNCNOW_X:-989}" "${SYNCNOW_Y:-448}"
 chord ctrl comma
 check "the clash became a conflict" wait_for "$WORK/app.log" "1 conflicts" 20
 sleep 2
@@ -130,7 +130,7 @@ sed -i 's/Ask about the/Also ask about the/' "$VAULT/Home/Boiler service call.md
 sleep 1
 chord ctrl comma
 sleep 1
-click "${SYNCNOW_X:-740}" "${SYNCNOW_Y:-426}"
+click "${SYNCNOW_X:-989}" "${SYNCNOW_Y:-448}"
 check "the run noticed the server is gone" wait_for "$WORK/app.log" "offline, 1 waiting" 20
 chord ctrl comma
 sleep 1
@@ -139,7 +139,7 @@ dav_up
 sleep 0.5
 chord ctrl comma
 sleep 1
-click "${SYNCNOW_X:-740}" "${SYNCNOW_Y:-426}"
+click "${SYNCNOW_X:-989}" "${SYNCNOW_Y:-448}"
 chord ctrl comma
 sleep 3
 check "the waiting edit went up" grep -q 'Also ask about the' "$SERVED/Home/Boiler service call.md"
@@ -153,14 +153,14 @@ sed -i 's/Also ask about the/Then ask about the/' "$VAULT/Home/Boiler service ca
 sleep 1
 chord ctrl comma
 sleep 1
-click "${SYNCNOW_X:-740}" "${SYNCNOW_Y:-426}"
+click "${SYNCNOW_X:-989}" "${SYNCNOW_Y:-448}"
 check "the old password was refused" wait_for "$WORK/app.log" "sign-in refused" 20
 sleep 1
 shot "$OUTD/m4-refused-settings.png"
 chord ctrl comma
 sleep 1
 shot "$OUTD/m4-refused-sidebar.png"
-click "${SIGNIN_X:-70}" "${SIGNIN_Y:-211}"
+click "${SIGNIN_X:-79}" "${SIGNIN_Y:-687}"
 sleep 1
 shot "$OUTD/m4-signin.png"
 typed "not-it"

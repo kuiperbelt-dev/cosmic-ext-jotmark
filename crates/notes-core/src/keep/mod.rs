@@ -4,6 +4,8 @@
 //! writes it. Every imported note carries a `keep:` line in its frontmatter, so importing the same notes again, from
 //! the same export or a newer one, adds only the new ones. A note that is there is never written over.
 
+mod find;
+mod format;
 mod note;
 mod source;
 
@@ -11,6 +13,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::Path;
+
+pub use find::{Found, Seen, find, in_parts};
 
 use crate::frontmatter::Document;
 use crate::vault::{Vault, join_rel, rename_new, unique_name, write_lock, write_temp};
@@ -20,6 +24,19 @@ use source::Source;
 /// Where imported notes go, and where the archived ones go.
 pub const FOLDER: &str = "Keep";
 pub const ARCHIVE_FOLDER: &str = "Keep archive";
+
+/// What of an export is imported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    /// Archived notes come too.
+    pub archived: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { archived: true }
+    }
+}
 
 /// How much of an export is read.
 #[derive(Clone, Copy, Debug)]
@@ -97,6 +114,8 @@ pub struct Summary {
     pub notes: usize,
     pub pinned: usize,
     pub archived: usize,
+    /// Archived notes that would be new and are left out by [`Options::archived`].
+    pub archived_left: usize,
     /// Pictures and recordings of those notes.
     pub files: usize,
     /// Notes left out because an earlier import brought them.
@@ -158,7 +177,12 @@ impl Export {
     }
 
     /// The notes to add, with the identity each is filed under.
-    fn pending(&self, root: &Path, summary: &mut Summary) -> Vec<(usize, String)> {
+    fn pending(
+        &self,
+        root: &Path,
+        options: Options,
+        summary: &mut Summary,
+    ) -> Vec<(usize, String)> {
         let present = imported_identities(root);
         let mut in_folder: HashMap<(&str, String), usize> = HashMap::new();
         let mut newest: HashMap<String, usize> = HashMap::new();
@@ -176,6 +200,7 @@ impl Export {
             .map(|((_, id), _)| id)
             .collect();
         let mut seen = BTreeSet::new();
+        let mut left = BTreeSet::new();
         let mut out = Vec::new();
         summary.skipped = self.skipped.clone();
         for (i, n) in self.notes.iter().enumerate() {
@@ -192,10 +217,19 @@ impl Export {
             if shared.contains(&id) {
                 id = format!("{id}-{}", n.content_hash());
             }
-            if present.contains(&id) || !seen.insert(id.clone()) {
+            if present.contains(&id) || seen.contains(&id) {
                 summary.present += 1;
                 continue;
             }
+            // A note that is left out does not stand for a twin of it that is not archived.
+            if n.archived && !options.archived {
+                match left.insert(id) {
+                    true => summary.archived_left += 1,
+                    false => summary.present += 1,
+                }
+                continue;
+            }
+            seen.insert(id.clone());
             out.push((i, id));
         }
         out
@@ -211,9 +245,9 @@ impl Export {
 }
 
 /// What [`import`] would do to the notes folder at `root`.
-pub fn preview(root: &Path, export: &Export) -> Summary {
+pub fn preview(root: &Path, export: &Export, options: Options) -> Summary {
     let mut s = Summary::default();
-    for (i, _) in export.pending(root, &mut s) {
+    for (i, _) in export.pending(root, options, &mut s) {
         let n = &export.notes[i];
         Export::count(&mut s, n);
         for a in &n.attachments {
@@ -228,9 +262,9 @@ pub fn preview(root: &Path, export: &Export) -> Summary {
 
 /// Adds the export's new notes to the vault. A note or picture that fails is listed and the rest go on. A note whose
 /// picture the notes folder refuses is not added either, so a later import brings both.
-pub fn import(vault: &mut Vault, export: &mut Export) -> Summary {
+pub fn import(vault: &mut Vault, export: &mut Export, options: Options) -> Summary {
     let mut s = Summary::default();
-    let pending = export.pending(vault.root(), &mut s);
+    let pending = export.pending(vault.root(), options, &mut s);
     let limits = export.limits;
     let mut total = 0u64;
     for (i, id) in pending {
@@ -314,6 +348,7 @@ fn write_note(
     text: &str,
     edited: i64,
 ) -> io::Result<()> {
+    vault.require_root()?;
     fs::create_dir_all(vault.abs(folder))?;
     let _lock = write_lock();
     let tmp = write_temp(

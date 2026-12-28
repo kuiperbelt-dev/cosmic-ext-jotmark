@@ -3,11 +3,12 @@
 use cosmic::iced::{Alignment, Length};
 use cosmic::widget::{self, button, column, container, icon, row, text};
 use cosmic::{Element, theme};
+use cosmic_ext_parts::sidebar;
 
 use crate::app::{App, FolderMsg, MenuTarget, Message, MoveWhat, Nav, NoteDrag};
 use crate::fl;
 use crate::pointer::PressProbe;
-use crate::view::{muted, one_line, popup_box};
+use crate::view::{list_item, muted, one_line, popup_box};
 
 const MENU_W: f32 = 220.0;
 /// The list in "Move to…" keeps one height, so typing moves nothing.
@@ -19,28 +20,16 @@ fn msg(m: FolderMsg) -> Message {
 
 /// The "Folders" heading, or the account's, with the button that makes a folder.
 pub fn heading(app: &App) -> Element<'_, Message> {
-    let sp = theme::spacing();
-    let words = crate::sync_view::account_heading(app).unwrap_or_else(|| {
-        container(text::caption_heading(fl!("folders")).class(theme::Text::Custom(muted)))
-            .padding([sp.space_xxs, sp.space_xs])
-            .into()
-    });
+    let words = sidebar::heading(fl!("folders"));
     let add = button::icon(icon::from_name("folder-new-symbolic").size(16))
         .extra_small()
         .tooltip(fl!("new-folder"))
         .on_press(msg(FolderMsg::New(app.chosen_folder())));
-    let line: Element<'_, Message> = container(
-        row::with_capacity(2)
-            .align_y(Alignment::Center)
-            .push(container(words).width(Length::Fill))
-            .push(add),
-    )
-    .padding([sp.space_s, 0, 0, 0])
-    .into();
-    match crate::sync_view::sidebar_sign_in(app) {
-        Some(sign_in) => column::with_capacity(2).push(line).push(sign_in).into(),
-        None => line,
-    }
+    row::with_capacity(2)
+        .align_y(Alignment::Center)
+        .push(container(words).width(Length::Fill))
+        .push(add)
+        .into()
 }
 
 /// The field a folder's name is typed in, where the folder is or will be.
@@ -92,24 +81,18 @@ fn folder_row<'a>(
     selected: bool,
     nav: Nav,
 ) -> Element<'a, Message> {
-    let sp = theme::spacing();
-    let mut r = row::with_capacity(4)
-        .spacing(sp.space_xs)
-        .align_y(Alignment::Center);
-    if depth > 0 {
-        r = r.push(widget::space::horizontal().width(Length::Fixed(f32::from(indent(depth)))));
+    let row = sidebar::row(label, Message::Nav(nav))
+        .count(count)
+        .open(selected);
+    if depth == 0 {
+        return row.icon(icon_name).into();
     }
-    let r = r
-        .push(icon::from_name(icon_name).size(16))
-        .push(one_line(text::body(label)).width(Length::Fill))
-        .push(text::caption(count.to_string()));
-    button::custom(r)
-        .padding([sp.space_xs, sp.space_xs])
-        .width(Length::Fill)
-        .class(theme::Button::ListItem([8.0; 4]))
-        .selected(selected)
-        .on_press(Message::Nav(nav))
-        .into()
+    row.lead(
+        row::with_capacity(2)
+            .push(widget::space::horizontal().width(Length::Fixed(f32::from(indent(depth)))))
+            .push(icon::from_name(icon_name).size(16)),
+    )
+    .into()
 }
 
 /// "All notes", which stands for the notes folder itself.
@@ -119,7 +102,7 @@ pub fn all_notes(app: &App) -> Element<'_, Message> {
     let row = folder_row(
         "view-list-symbolic",
         fl!("all-notes"),
-        app.vault().len(),
+        app.vault().len() - app.conflict_copies().count(),
         0,
         selected,
         Nav::All,
@@ -160,7 +143,7 @@ fn entry<'a>(label: String, on_press: Message) -> Element<'a, Message> {
     button::custom(text::body(label))
         .padding([sp.space_xxs, sp.space_xs])
         .width(Length::Fill)
-        .class(theme::Button::ListItem([8.0; 4]))
+        .class(list_item())
         .on_press(on_press)
         .into()
 }
@@ -197,7 +180,7 @@ fn menu_of<'a>(app: &'a App, target: &MenuTarget) -> Element<'a, Message> {
                     Message::Pin,
                 ))
                 .push(pick(
-                    fl!("rename"),
+                    fl!("menu-rename"),
                     Message::Menu(crate::app::MenuAction::Rename),
                 ))
                 .push(pick(
@@ -259,7 +242,7 @@ pub fn move_dialog(app: &App) -> Option<Element<'_, Message>> {
     }
     let count = to.len();
     for (i, f) in to.into_iter().enumerate() {
-        let name = if f.is_empty() { fl!("folder-main") } else { f };
+        let name = if f.is_empty() { fl!("all-notes") } else { f };
         let line = row::with_capacity(2)
             .spacing(sp.space_xs)
             .align_y(Alignment::Center)
@@ -269,7 +252,7 @@ pub fn move_dialog(app: &App) -> Option<Element<'_, Message>> {
             button::custom(line)
                 .padding([sp.space_xs, sp.space_xs])
                 .width(Length::Fill)
-                .class(theme::Button::ListItem([8.0; 4]))
+                .class(list_item())
                 .selected(i == m.selected)
                 .on_press(msg(FolderMsg::Pick(i))),
         );

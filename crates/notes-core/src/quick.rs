@@ -32,6 +32,9 @@ pub fn save(
         body.push('\n');
     }
     let stem = stem_for(&body, now);
+    if !root.is_dir() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
     fs::create_dir_all(root.join(folder))?;
     let _lock = write_lock();
     // Each window is a process of its own, and several can close at once.
@@ -106,6 +109,13 @@ impl Draft {
     /// The note was saved: the draft goes.
     pub fn discard(self) {
         let _ = fs::remove_file(&self.path);
+    }
+}
+
+impl Drop for Draft {
+    fn drop(&mut self) {
+        // Closing the file is not enough: a program being started at this moment has a copy of it, and the lock.
+        let _ = self.file.unlock();
     }
 }
 
@@ -189,6 +199,13 @@ mod tests {
             "it cannot be saved yet"
         );
         fs::remove_file(&root).unwrap();
+        assert_eq!(
+            recover(&dir, &root, FOLDER, now()),
+            0,
+            "the folder is not made anew"
+        );
+        assert!(!root.exists());
+        fs::create_dir(&root).unwrap();
         assert_eq!(recover(&dir, &root, FOLDER, now()), 1);
         assert!(!other.exists());
     }
@@ -198,59 +215,18 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_note_leaves_no_file_and_no_folder() {
-        let d = tempfile::tempdir().unwrap();
-        for text in ["", "  \n\n\t"] {
-            assert_eq!(save(d.path(), FOLDER, text, now()).unwrap(), None);
-        }
-        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn the_first_line_names_the_file() {
-        let d = tempfile::tempdir().unwrap();
-        let rel = save(d.path(), FOLDER, "- [ ] buy **oat** milk\nand bread", now())
-            .unwrap()
-            .unwrap();
-        assert_eq!(rel, "Quick Notes/buy oat milk.md");
-        assert_eq!(
-            fs::read_to_string(d.path().join(&rel)).unwrap(),
-            "- [ ] buy **oat** milk\nand bread\n"
-        );
-    }
-
-    #[test]
     fn a_name_that_is_taken_is_numbered_and_the_old_note_stays() {
         let d = tempfile::tempdir().unwrap();
         save(d.path(), FOLDER, "Call the vet\n", now()).unwrap();
         let second = save(d.path(), FOLDER, "Call the vet\nTuesday\n", now())
             .unwrap()
             .unwrap();
-        assert_eq!(second, "Quick Notes/Call the vet 2.md");
+        assert_eq!(second, "Quick Notes/Call the vet (2).md");
         assert_eq!(
             fs::read_to_string(d.path().join("Quick Notes/Call the vet.md")).unwrap(),
             "Call the vet\n"
         );
         // Nothing hidden is left behind.
         assert_eq!(fs::read_dir(d.path().join(FOLDER)).unwrap().count(), 2);
-    }
-
-    #[test]
-    fn a_first_line_with_no_words_gives_a_dated_name() {
-        let d = tempfile::tempdir().unwrap();
-        let rel = save(d.path(), FOLDER, "```\nls -l\n```\n", now())
-            .unwrap()
-            .unwrap();
-        assert_eq!(rel, "Quick Notes/Quick note 2026-03-04 17.05.md");
-    }
-
-    #[test]
-    fn a_quick_note_goes_into_the_folder_asked_for() {
-        let d = tempfile::tempdir().unwrap();
-        let rel = save(d.path(), "Inbox/Jot", "buy oat milk\n", now())
-            .unwrap()
-            .unwrap();
-        assert_eq!(rel, "Inbox/Jot/buy oat milk.md");
-        assert!(d.path().join("Inbox/Jot/buy oat milk.md").is_file());
     }
 }

@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::markers::Marker;
-use super::{Engine, Error, Local, Report, Result, hash, now};
+use super::{Engine, Error, Local, Report, Result, as_text, hash, now};
 use crate::provider::{self, Cond, Listing, Provider, is_under, same_etag};
 use crate::store::Base;
 
@@ -31,6 +31,9 @@ pub(super) struct RunState {
     pub(super) bumped: bool,
     /// The run made a full listing (not one kept from before).
     pub fresh_listing: bool,
+    /// Files that were gone here, and there, because the app had named them, see [`named`].
+    pub(super) named_here: Named,
+    pub(super) named_there: Named,
     /// How often a write or read of each path found the server's revision moved under it.
     changed: BTreeMap<String, usize>,
     /// This run's folder in the server trash.
@@ -109,6 +112,81 @@ fn empties_folder(deleted: &[String], remaining: impl Fn(&str) -> bool) -> bool 
     folders
         .into_iter()
         .any(|f| deleted.iter().filter(|p| is_under(p, f)).count() > 1 && !remaining(f))
+}
+
+/// Notes with less text than this (in characters) can begin like another by chance: it is a word, or a list's first
+/// sign.
+const TELLING: usize = 10;
+
+/// How many notes that were empty or had less than [`TELLING`] a side may lose in [`DELETION_WINDOW`] as named ones.
+/// As many as [`Guard::most`] lets go anyway: enough for the few notes a day that a sync finds with one word in them,
+/// and if they were deleted after all, five words are gone and not a folder of notes.
+const SHORT_NAMED: usize = 5;
+
+/// Files that are gone because the app has named them.
+#[derive(Default)]
+pub(super) struct Named {
+    all: BTreeSet<String>,
+    /// Those whose text said little, see [`SHORT_NAMED`].
+    short: BTreeSet<String>,
+}
+
+impl Named {
+    /// How many of the deleted files were deletions, and how many were named with little to show for it.
+    pub(super) fn count(&self, deleted: &[String]) -> (usize, usize) {
+        let named = deleted.iter().filter(|p| self.all.contains(*p)).count();
+        let short = deleted.iter().filter(|p| self.short.contains(*p)).count();
+        (deleted.len() - named, short)
+    }
+}
+
+/// The files among `gone` that the app has named: a new note is `Untitled.md` until it has a title, and then is a new
+/// file in the same folder that begins with the text last synced for the old one. Each needs a file of its own among
+/// `new`, whose text `read` gives. Up to `short_left` may have had next to no text.
+fn named(
+    gone: &[String],
+    bases: &BTreeMap<String, Base>,
+    new: &[&String],
+    mut short_left: usize,
+    mut read: impl FnMut(&str) -> Result<Option<String>>,
+) -> Result<Named> {
+    let mut old: Vec<(&String, &str)> = gone
+        .iter()
+        .filter(|p| notes_core::is_untitled(p))
+        .filter_map(|p| Some((p, bases.get(p)?.text.as_deref()?.trim_end())))
+        .collect();
+    // The longest first: a file that begins with it begins with the shorter ones too, and not the other way round.
+    old.sort_by_key(|(_, text)| std::cmp::Reverse(text.len()));
+    let mut out = Named::default();
+    let mut texts: HashMap<&str, Option<String>> = HashMap::new();
+    let mut taken = BTreeSet::new();
+    for (p, text) in old {
+        let short = text.chars().count() < TELLING;
+        if short && short_left == 0 {
+            continue;
+        }
+        for q in new.iter().filter(|q| folder_of(q) == folder_of(p)) {
+            if taken.contains(q) {
+                continue;
+            }
+            if !texts.contains_key(q.as_str()) {
+                texts.insert(q, read(q)?);
+            }
+            if texts[q.as_str()]
+                .as_ref()
+                .is_some_and(|t| t.starts_with(text))
+            {
+                taken.insert(q);
+                out.all.insert(p.clone());
+                if short {
+                    out.short.insert(p.clone());
+                    short_left -= 1;
+                }
+                break;
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn file_name(p: &str) -> &str {
@@ -381,7 +459,7 @@ impl<P: Provider> Engine<P> {
         if *n >= 2 && !report.failed.iter().any(|(q, _)| q == p) {
             report.failed.push((
                 p.to_string(),
-                "the server reports a new revision on every read".into(),
+                "server error: a new revision on every read".into(),
             ));
         }
     }
@@ -470,10 +548,23 @@ impl<P: Provider> Engine<P> {
         })
     }
 
-    /// Adds a run's deletions on each side to the rolling count; a yes from the user starts it
+    /// How many more notes with next to no text may count as named on this side, see [`SHORT_NAMED`].
+    fn short_left(&self, side: &str, this_run: &Named) -> Result<usize> {
+        let used = self.window(side)? + this_run.short.len();
+        Ok(SHORT_NAMED.saturating_sub(used))
+    }
+
+    /// Adds a run's deletions on each side to the rolling counts; a yes from the user starts them
     /// again.
-    pub(super) fn note_deletions(&self, remote: usize, local: usize, said_yes: bool) -> Result<()> {
-        for (side, n) in [("remote", remote), ("local", local)] {
+    pub(super) fn note_deletions(&self, report: &Report, said_yes: bool) -> Result<()> {
+        let (remote, short_remote) = self.run.named_here.count(&report.deleted_remote);
+        let (local, short_local) = self.run.named_there.count(&report.trashed);
+        for (side, n) in [
+            ("remote", remote),
+            ("local", local),
+            ("short_remote", short_remote),
+            ("short_local", short_local),
+        ] {
             let key = format!("window_{side}");
             if said_yes {
                 self.store.set_meta(&key, None)?;
@@ -527,7 +618,7 @@ impl<P: Provider> Engine<P> {
     /// Stops the run when it would delete more on one side than the guard allows, unless the user
     /// said yes to exactly these.
     pub(super) fn check_deletions(
-        &self,
+        &mut self,
         bases: &BTreeMap<String, Base>,
         local: &BTreeMap<String, Local>,
         listing: &Listing,
@@ -554,6 +645,40 @@ impl<P: Provider> Engine<P> {
             {
                 d.local.push(p.clone());
             }
+        }
+        // Looked at in an earlier pass, when their new files were still new.
+        d.remote.retain(|p| !self.run.named_here.all.contains(p));
+        d.local.retain(|p| !self.run.named_there.all.contains(p));
+        let came = |q: &str| renames.iter().any(|(_, to)| to == q);
+        let is_new = |q: &str| q.ends_with(".md") && !bases.contains_key(q) && !came(q);
+        let new: Vec<&String> = local
+            .keys()
+            .filter(|q| is_new(q) && !listing.files.contains_key(*q))
+            .collect();
+        let left = self.short_left("short_remote", &self.run.named_here)?;
+        let here = named(&d.remote, bases, &new, left, |q| {
+            Ok(self.read_local(q).and_then(|data| as_text(q, &data)))
+        })?;
+        let new: Vec<&String> = listing
+            .files
+            .keys()
+            .filter(|q| is_new(q) && !local.contains_key(*q))
+            .collect();
+        let left = self.short_left("short_local", &self.run.named_there)?;
+        let there = named(&d.local, bases, &new, left, |q| match self.remote.get(q) {
+            Ok((data, _)) => Ok(as_text(q, &data)),
+            Err(e @ (provider::Error::Offline(_) | provider::Error::Auth)) => Err(e.into()),
+            // It proves nothing then.
+            Err(_) => Ok(None),
+        })?;
+        d.remote.retain(|p| !here.all.contains(p));
+        d.local.retain(|p| !there.all.contains(p));
+        for (run, now) in [
+            (&mut self.run.named_here, here),
+            (&mut self.run.named_there, there),
+        ] {
+            run.all.extend(now.all);
+            run.short.extend(now.short);
         }
         let total = bases.len();
         // Deletions earlier in the window count with this run's, so a slow leak asks too.

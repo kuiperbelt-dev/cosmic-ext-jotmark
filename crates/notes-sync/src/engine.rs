@@ -458,11 +458,7 @@ impl<P: Provider> Engine<P> {
         r?;
         self.drop_emptied();
         self.finish_server()?;
-        self.note_deletions(
-            report.deleted_remote.len(),
-            report.trashed.len(),
-            self.allowed.is_some(),
-        )?;
+        self.note_deletions(&report, self.allowed.is_some())?;
         self.store.set_meta("prefer", None)?;
         self.prune_server_trash()?;
         self.store.prune_history(now())?;

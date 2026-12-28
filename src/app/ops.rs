@@ -1,24 +1,47 @@
 //! What the window does with the open note and the vault: editing with undo, links, the `[[` popup, selection by key,
 //! deleting with undo, and switching the notes folder.
 
+use cosmic_ext_parts::search;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cosmic::app::Task;
 use cosmic::iced::core::keyboard::{Key, Modifiers};
 use cosmic::iced::widget::text_editor::Action;
 use cosmic::widget;
-use cosmic::widget::toaster::Toast;
+use cosmic::widget::toaster::{Toast, Toasts};
 use notes_core::Vault;
-use notes_core::links;
 
+use super::dialogs::Keyboard;
+use super::last::Gone;
+use super::unsaved::Why;
 use super::{App, Drawer, Message, NARROW_W, Nav, Pane, log, start_watcher};
-use crate::editing::{self, enter_in};
+use crate::editing;
 use crate::fl;
 use crate::history::Kind;
 use crate::keymap::{self, Does, ListKey};
-use crate::popup::Popup;
+use crate::popup::{Choice, Popup};
 use crate::rich::Link;
+use crate::text::TwoPage;
+
+/// About as many rows as the list shows at the window's usual size.
+const PAGE: usize = 6;
+
+/// The place in a list of `len` notes that a key leads to from the open one. It stops at both ends.
+fn step(key: ListKey, at: Option<usize>, len: usize) -> usize {
+    let last = len.saturating_sub(1);
+    let by = if matches!(key, ListKey::PageUp | ListKey::PageDown) {
+        PAGE
+    } else {
+        1
+    };
+    match (key, at) {
+        (ListKey::Last, _) => last,
+        (ListKey::First, _) | (_, None) => 0,
+        (ListKey::Down | ListKey::PageDown, Some(i)) => (i + by).min(last),
+        (_, Some(i)) => i.saturating_sub(by),
+    }
+}
 
 /// The folder chooser, answered through the desktop portal.
 pub(super) fn choose_vault() -> Task<Message> {
@@ -36,11 +59,11 @@ pub(super) fn choose_vault() -> Task<Message> {
 impl App {
     /// Whether the open note shows its Markdown text.
     pub fn source_mode(&self) -> bool {
-        self.open.as_ref().is_some_and(|o| o.source)
+        self.desk.get().is_some_and(|o| o.text.is_markdown())
     }
 
     pub fn open_body(&self) -> Option<String> {
-        self.open.as_ref().map(|o| o.content.text())
+        self.desk.get().map(|o| o.text.body())
     }
 
     pub fn popup(&self) -> Option<&Popup> {
@@ -48,11 +71,11 @@ impl App {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.open.as_ref().is_some_and(|o| o.history.can_undo())
+        self.desk.get().is_some_and(|o| o.text.can_undo())
     }
 
     pub fn can_redo(&self) -> bool {
-        self.open.as_ref().is_some_and(|o| o.history.can_redo())
+        self.desk.get().is_some_and(|o| o.text.can_redo())
     }
 
     pub fn vault_root(&self) -> &std::path::Path {
@@ -67,47 +90,34 @@ impl App {
     }
 
     pub(super) fn on_edit(&mut self, action: Action) -> Task<Message> {
-        self.search_focused = false;
-        let kind = editing::kind_of(&action);
-        let Some(o) = self.open.as_mut() else {
-            return Task::none();
-        };
-        if let Some(k) = kind {
-            o.history
-                .record(k, Instant::now(), || editing::snap(&o.content));
-        }
-        o.content.perform(action);
-        self.refresh_popup();
-        if kind.is_some() {
-            if let Some(o) = self.open.as_mut() {
-                o.dirty = true;
-            }
-            return self.schedule_save();
-        }
-        Task::none()
+        self.keyboard = Keyboard::Note;
+        let typed = matches!(
+            editing::kind_of(&action),
+            Some(Kind::Typing | Kind::Deleting)
+        );
+        let save = self.change(|t| t.two_mut().is_some_and(|t| t.perform(action)));
+        self.refresh_popup(typed);
+        save
     }
 
     pub(super) fn on_enter(&mut self) -> Task<Message> {
-        let Some(o) = self.open.as_mut() else {
-            return Task::none();
-        };
-        o.history
-            .record(Kind::Other, Instant::now(), || editing::snap(&o.content));
-        enter_in(&mut o.content);
-        o.dirty = true;
         self.popup = None;
-        self.schedule_save()
+        self.change(|t| t.two_mut().map(TwoPage::enter).is_some())
+    }
+
+    /// The `[[` list names a place in the line, and the line moves: it closes.
+    pub(super) fn indent(&mut self, out: bool) -> Task<Message> {
+        self.popup = None;
+        self.change(|t| t.two_mut().is_some_and(|t| t.indent(out)))
     }
 
     /// Shows the source with the caret at the start of `line` and gives it the keyboard.
     pub(super) fn edit_at(&mut self, line: usize) -> Task<Message> {
-        let Some(o) = self.open.as_mut() else {
+        let Some(o) = self.desk.get_mut() else {
             return Task::none();
         };
-        o.source = true;
-        editing::goto_line(&mut o.content, line);
-        self.search_focused = false;
-        widget::text_input::focus(self.editor_id.clone())
+        o.text.write_at(line);
+        self.focus_editor()
     }
 
     /// Starts the Quick Note window for this folder.
@@ -130,26 +140,32 @@ impl App {
 
     /// Opens the drawer on `page`, or closes it when it already shows that.
     pub(super) fn toggle_drawer(&mut self, page: Drawer) -> Task<Message> {
-        let close = self.core.window.show_context && self.x.drawer == page;
-        self.x.drawer = page;
+        let close = self.x.drawer == Some(page);
+        self.x.drawer = (!close).then_some(page);
         self.popup = None;
-        self.core.set_show_context(!close);
         if close {
-            self.focus_editor()
+            Task::none()
         } else {
-            super::focus_dialog()
+            // No control of the drawer is marked, and what is typed does not go to the note behind it. Focusing a
+            // name no widget has takes the keyboard from all.
+            widget::text_input::focus(widget::Id::unique())
         }
     }
 
     /// Escape closes the thing in front: a dialog, the drawer, the `[[` list, the tags, the search, then the
     /// narrow window's pane.
-    pub(super) fn escape(&mut self) -> Task<Message> {
+    pub(super) fn escape(&mut self, captured: bool) -> Task<Message> {
         use super::ImportState;
-        if self.menus.close() || self.x.menu.take().is_some() {
+        if self.menus.escape(captured) || self.x.menu.take().is_some() {
+            return Task::none();
+        }
+        if std::mem::take(&mut self.x.quit_ask) {
             return Task::none();
         }
         if self.x.rename_input.is_some() {
-            return self.close_rename();
+            self.x.rename_input = None;
+        } else if self.x.link.is_some() {
+            self.x.link = None;
         } else if self.x.purge_ask.is_some() {
             self.x.purge_ask = None;
         } else if self.s.sign_in.is_some() {
@@ -157,22 +173,22 @@ impl App {
         } else if self.s.ask_open {
             self.s.ask_open = false;
         } else if self.x.moving.is_some() {
-            return self.close_move();
+            self.x.moving = None;
         } else if !matches!(self.x.import, ImportState::Closed) {
             return self.on_import(super::ImportMsg::Close);
-        } else if self.core.window.show_context {
-            self.core.set_show_context(false);
-            return self.focus_editor();
+        } else if self.x.drawer.is_some() {
+            self.x.drawer = None;
         } else if self.popup.is_some() {
             self.popup = None;
         } else if self.x.tags_open {
             self.x.tags_open = false;
-            return self.focus_editor();
-        } else if self.x.folder_edit.take().is_some() {
-            return self.focus_editor();
+        } else if self.x.folder_edit.is_some() {
+            self.x.folder_edit = None;
         } else if !self.query.is_empty() {
             self.query.clear();
             self.refresh_list();
+        } else if self.search_form() == search::Form::Line {
+            self.search_open = false;
         } else if self.narrow && self.sidebar_open {
             self.sidebar_open = false;
         } else if self.narrow && self.pane == Pane::Editor {
@@ -182,62 +198,50 @@ impl App {
     }
 
     pub(super) fn toggle_markdown(&mut self) {
-        let Some(o) = self.open.as_mut() else { return };
-        o.source = !o.source;
-        self.markdown = o.source;
+        let Some(o) = self.desk.get_mut() else { return };
+        self.markdown = !o.text.is_markdown();
+        o.text.show_markdown(self.markdown);
         self.popup = None;
         self.load_images();
     }
 
     pub(super) fn undo(&mut self, redo: bool) -> Task<Message> {
-        if self.search_focused {
+        if self.keyboard == Keyboard::Search {
             return Task::none();
         }
-        let Some(o) = self.open.as_mut() else {
+        if !redo && self.cancel_paste() {
             return Task::none();
-        };
-        let current = editing::snap(&o.content);
-        let step = if redo {
-            o.history.redo(current)
-        } else {
-            o.history.undo(current)
-        };
-        let Some(snap) = step else {
-            return Task::none();
-        };
-        o.content = editing::restore(&snap);
-        o.dirty = true;
-        self.popup = None;
-        self.load_images();
-        self.schedule_save()
+        }
+        if !redo && let Some(task) = self.undo_last() {
+            return task;
+        }
+        let mut done = false;
+        let save = self.change(|t| {
+            done = t.undo(redo);
+            done
+        });
+        if done {
+            self.popup = None;
+            self.load_images();
+        }
+        save
     }
 
-    /// Reads `[[typing` before the caret and opens, updates or closes the popup.
-    pub(super) fn refresh_popup(&mut self) {
-        let Some(o) = self.open.as_ref().filter(|o| o.source) else {
+    /// Reads `[[typing` before the caret and updates or closes the popup. It opens only for someone who has just
+    /// `asked` for it, by typing or with the command: a caret that comes along opens nothing.
+    pub(super) fn refresh_popup(&mut self, asked: bool) {
+        let open = self.desk.get();
+        let Some((o, (start, typed))) = open.and_then(|o| Some((o, o.text.open_link()?))) else {
             self.popup = None;
             return;
         };
-        let cur = o.content.cursor();
-        let line = o
-            .content
-            .line(cur.position.line)
-            .map(|l| l.text.to_string())
-            .unwrap_or_default();
-        let found = if cur.selection.is_none() {
-            links::open_link_query(&line, cur.position.column)
-        } else {
-            None
-        };
-        let Some((start, typed)) = found else {
-            self.popup = None;
+        let at = (o.text.caret().0, start);
+        let same = self.popup.as_ref().filter(|p| (p.line, p.start) == at);
+        if same.is_some_and(|p| p.query == typed) {
             return;
-        };
-        if self
-            .popup
-            .as_ref()
-            .is_some_and(|p| p.start == start && p.query == typed)
-        {
+        }
+        if same.is_none() && !asked {
+            self.popup = None;
             return;
         }
         let notes = self
@@ -245,9 +249,8 @@ impl App {
             .link_candidates()
             .into_iter()
             .filter(|(_, rel)| *rel != o.rel)
-            .filter_map(|(title, rel)| self.vault.note(&rel).map(|n| (title, n.folder.clone())))
             .collect();
-        self.popup = Some(Popup::new(start, typed, notes));
+        self.popup = Some(Popup::new(at, &typed, notes));
     }
 
     pub(super) fn accept_popup(&mut self) -> Task<Message> {
@@ -257,43 +260,28 @@ impl App {
         let Some(choice) = p.current().cloned() else {
             return Task::none();
         };
-        let Some(o) = self.open.as_mut() else {
-            return Task::none();
+        let from = self.open_rel().unwrap_or_default();
+        let target = match &choice {
+            Choice::Note { title, rel, .. } => {
+                self.vault.link_to(rel, from).unwrap_or(title.clone())
+            }
+            Choice::New(name) => name.clone(),
         };
-        let cur = o.content.cursor();
-        o.history
-            .record(Kind::Other, Instant::now(), || editing::snap(&o.content));
-        editing::replace_span(
-            &mut o.content,
-            cur.position.line,
-            p.start,
-            cur.position.column,
-            &format!("[[{}]]", choice.target()),
-        );
-        o.dirty = true;
-        Task::batch([
-            self.schedule_save(),
-            widget::text_input::focus(self.editor_id.clone()),
-        ])
+        let save = self.change(|t| {
+            t.finish_link(p.start, &target);
+            true
+        });
+        Task::batch([save, self.focus_editor()])
     }
 
     /// Ctrl+K: starts a link at the caret and opens the popup.
     pub(super) fn insert_link(&mut self) -> Task<Message> {
-        let Some(o) = self.open.as_mut() else {
-            return Task::none();
-        };
-        o.source = true;
-        o.history
-            .record(Kind::Other, Instant::now(), || editing::snap(&o.content));
-        o.content.perform(Action::Edit(
-            cosmic::iced::widget::text_editor::Edit::Paste(std::sync::Arc::new("[[".to_string())),
-        ));
-        o.dirty = true;
-        self.refresh_popup();
-        Task::batch([
-            self.schedule_save(),
-            widget::text_input::focus(self.editor_id.clone()),
-        ])
+        let save = self.change(|t| {
+            t.start_link();
+            true
+        });
+        self.refresh_popup(true);
+        Task::batch([save, self.focus_editor()])
     }
 
     pub(super) fn on_link(&mut self, link: Link) -> Task<Message> {
@@ -303,32 +291,28 @@ impl App {
                 match self.vault.resolve_link(&target, &from) {
                     Some(rel) => {
                         self.select(&rel);
-                        if self.narrow {
-                            self.pane = Pane::Editor;
-                        }
+                        self.show_editor();
                     }
                     None => {
                         let name = target.clone();
-                        return self
-                            .toasts
-                            .push(
-                                Toast::new(fl!("no-such-note", name = name))
-                                    .action(fl!("create-note"), move |_| {
-                                        Message::CreateNote(target.clone())
-                                    })
-                                    .duration(Duration::from_secs(8)),
-                            )
-                            .map(cosmic::Action::App);
+                        return self.timed_toast(
+                            Toast::new(fl!("no-such-note", name = name))
+                                .action(fl!("create-note"), move |_| {
+                                    Message::CreateNote(target.clone())
+                                })
+                                .duration(Duration::from_secs(8)),
+                        );
                     }
                 }
             }
             Link::Web(url) => {
-                if url.starts_with("http://") || url.starts_with("https://") {
-                    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+                if let Some(address) = crate::address::to_open(&url, self.config.new_editor) {
+                    self.hand_on(address);
                 }
             }
             Link::Tag(tag) => {
                 self.save_now();
+                self.name_left();
                 self.query.clear();
                 self.nav = Nav::Tag(tag);
                 self.refresh_list();
@@ -340,9 +324,21 @@ impl App {
         Task::none()
     }
 
+    /// Has the desktop open an address.
+    #[cfg(not(test))]
+    fn hand_on(&mut self, address: String) {
+        let _ = std::process::Command::new("xdg-open").arg(address).spawn();
+    }
+
+    #[cfg(test)]
+    fn hand_on(&mut self, address: String) {
+        self.x.handed_on.push(address);
+    }
+
     /// Makes the note a link pointed at and opens it.
     pub(super) fn create_linked(&mut self, name: &str) -> Task<Message> {
         self.save_now();
+        self.name_left();
         self.drop_blank_untitled();
         let folder = self
             .open_rel()
@@ -351,24 +347,22 @@ impl App {
             .unwrap_or_default();
         match self.vault.create(&folder, &format!("# {name}\n")) {
             Ok(rel) => {
-                let rel = match self.vault.name_after_title(&rel) {
+                let rel = match self.vault.name_after_title(&rel, false) {
                     Ok(Some(new)) => new,
                     _ => rel,
                 };
                 self.refresh_list();
                 self.open_note(&rel);
-                if self.narrow {
-                    self.pane = Pane::Editor;
-                }
+                self.show_editor();
             }
-            Err(_) => self.save_failed = true,
+            Err(e) => return self.say_refused(&Why::of(&e)),
         }
         Task::none()
     }
 
     /// The note list's keys, when no widget used them.
     pub(super) fn on_list_key(&mut self, key: &Key) -> Task<Message> {
-        if matches!(self.nav, Nav::Trash | Nav::Conflicts) {
+        if matches!(self.nav, Nav::Trash | Nav::Conflicts) || self.writes_in_page() {
             return Task::none();
         }
         if self.narrow && self.pane == Pane::Editor {
@@ -379,25 +373,15 @@ impl App {
         else {
             return Task::none();
         };
-        let notes: Vec<String> = self
-            .rows
-            .iter()
-            .filter_map(|r| match r {
-                crate::listing::Row::Note(n) => Some(n.clone()),
-                _ => None,
-            })
-            .collect();
+        let notes = self.listed();
         match what {
-            ListKey::Up | ListKey::Down => {
-                let at = self
-                    .open_rel()
-                    .and_then(|r| notes.iter().position(|n| n == r));
-                let next = match (what, at) {
-                    (ListKey::Down, Some(i)) => i + 1,
-                    (ListKey::Down, None) => 0,
-                    (_, Some(i)) => i.saturating_sub(1),
-                    (_, None) => 0,
-                };
+            ListKey::Up
+            | ListKey::Down
+            | ListKey::First
+            | ListKey::Last
+            | ListKey::PageUp
+            | ListKey::PageDown => {
+                let next = step(what, self.place_of_open(), notes.len());
                 if let Some(rel) = notes
                     .get(next)
                     .filter(|r| Some(r.as_str()) != self.open_rel())
@@ -405,72 +389,102 @@ impl App {
                     let rel = rel.clone();
                     self.select(&rel);
                 }
+                self.keyboard = Keyboard::List;
                 Task::none()
             }
-            ListKey::Open if self.open.is_some() => {
+            ListKey::Open if self.desk.get().is_some() => {
                 if self.narrow {
                     self.pane = Pane::Editor;
                     return Task::none();
                 }
+                if self.has_page() {
+                    // Its caret is where it was left.
+                    return self.focus_editor();
+                }
                 self.edit_at(0)
             }
-            ListKey::Delete if self.open.is_some() => self.delete_open(),
+            ListKey::Delete if self.desk.get().is_some() => self.delete_open(),
             _ => Task::none(),
         }
     }
 
     /// Moves the open note to the trash and offers to bring it back.
     pub(super) fn delete_open(&mut self) -> Task<Message> {
-        let Some(o) = self.open.take() else {
+        self.save_now();
+        self.name_left();
+        // Text that is not in the file would not be in the trash either. The window says why it is not.
+        let Some(o) = self.desk.get().filter(|o| !o.dirty) else {
             return Task::none();
         };
-        let folder = self
-            .vault
-            .note(&o.rel)
-            .map(|n| n.folder.clone())
-            .unwrap_or_default();
+        let note = self.vault.note(&o.rel);
+        let folder = note.map(|n| n.folder.clone()).unwrap_or_default();
+        let modified = note.map(|n| n.modified);
+        let place = self.place_of_open();
+        let own = o.rel.rsplit('/').next().unwrap_or(&o.rel).to_string();
         let name = match self.vault.trash(&o.rel) {
             Ok(n) => n,
-            Err(_) => {
-                self.open = Some(o);
-                self.save_failed = true;
-                return Task::none();
-            }
+            Err(e) => return self.say_refused(&Why::of(&e)),
         };
+        self.desk.take();
         self.popup = None;
         self.refresh_list();
-        self.select_first_if_none_visible();
+        self.select_near(place);
         if self.narrow {
             self.pane = Pane::List;
         }
-        self.toasts
-            .push(
-                Toast::new(fl!("moved-to-trash"))
-                    .action(fl!("trash-undo"), move |_| {
-                        Message::UndoTrash(name.clone(), folder.clone())
-                    })
-                    .duration(Duration::from_secs(8)),
-            )
-            .map(cosmic::Action::App)
+        self.offer_restore(Gone {
+            name,
+            own,
+            folder,
+            vault: self.vault.root().to_path_buf(),
+            modified,
+        })
     }
 
-    pub(super) fn untrash(&mut self, name: &str, folder: &str) -> Task<Message> {
-        match self.vault.restore(name, folder) {
-            Ok(rel) => {
-                self.save_now();
-                self.query.clear();
-                self.refresh_list();
-                self.open_note(&rel);
-                if self.narrow {
-                    self.pane = Pane::Editor;
+    pub(super) fn untrash(&mut self, notes: &[Gone]) -> Task<Message> {
+        self.save_now();
+        let mut back = None;
+        let mut failed = None;
+        // The first deleted comes back last, and is the one shown.
+        for gone in notes.iter().rev() {
+            if gone.vault != self.vault.root() {
+                continue;
+            }
+            match self.vault.restore(&gone.name, &gone.folder, &gone.own) {
+                Ok(rel) => {
+                    if let Some(at) = gone.modified {
+                        self.put_date_back(&rel, at);
+                    }
+                    back = Some(rel);
+                }
+                Err(e) => {
+                    log("restoring a deleted note failed");
+                    failed = Some(Why::of(&e));
                 }
             }
-            Err(_) => {
-                log("restoring a deleted note failed");
-                self.save_failed = true;
-            }
         }
-        Task::none()
+        if let Some(rel) = back {
+            self.query.clear();
+            self.refresh_list();
+            self.open_note(&rel);
+            self.show_editor();
+        }
+        match failed {
+            Some(why) => self.say_refused(&why),
+            None => Task::none(),
+        }
+    }
+
+    /// Deleting stamps the file with the time of the deletion; a note that comes back has its own date again.
+    fn put_date_back(&mut self, rel: &str, at: std::time::SystemTime) {
+        let path = self.vault.root().join(rel);
+        let set = std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|f| f.set_modified(at));
+        if set.is_ok() {
+            self.vault.sync_path(&path);
+        }
     }
 
     pub(super) fn on_resized(&mut self, width: f32) {
@@ -485,45 +499,72 @@ impl App {
 
     /// Opens another notes folder and remembers the choice.
     pub(super) fn switch_vault(&mut self, path: PathBuf) {
-        self.save_now();
+        let left = self.vault.root().to_path_buf();
+        let gone = self.missing || !self.vault.is_there();
+        // Notes that wait belong to this folder: they are kept, and taken up when it is opened again.
+        if !self.keep_unsaved() {
+            if let Some(line) = self.not_saved_line() {
+                let _ = self.toasts.push(Toast::new(line));
+            }
+            return;
+        }
+        // A folder chosen in place of one that is gone may be the same notes at another path.
+        let stayed =
+            gone && path != left && path.is_dir() && super::unsaved::carry_kept(&left, &path);
+        if !self.open_folder_at(&path) {
+            let _ = self.toasts.push(Toast::new(fl!("vault-switch-failed")));
+            return;
+        }
+        let count = self.vault.len();
+        log(&format!("vault switched, {count} notes"));
+        self.config.vault = path.to_string_lossy().into_owned();
+        super::write_config(&self.config, self.config_handle.as_ref());
+        let _ = self.toasts.push(
+            Toast::new(fl!("vault-switched", count = count)).duration(Duration::from_secs(4)),
+        );
+        if stayed {
+            let folder = left.display().to_string();
+            let said = fl!("unsaved-waits", folder = folder);
+            let _ = self.toasts.push(Toast::new(said));
+        }
+    }
+
+    /// Puts the folder `path` in the window. Returns `false`, changing nothing, when it is not there.
+    pub(super) fn open_folder_at(&mut self, path: &std::path::Path) -> bool {
+        let vault = match Vault::open_existing(path) {
+            Ok(mut v) => {
+                v.set_merger(super::sync_ops::merge_texts);
+                v.set_first_line_titles(self.config.new_editor);
+                v
+            }
+            Err(_) => return false,
+        };
+        self.name_left();
         self.drop_blank_untitled();
         self.x.untagged.clear();
         self.x.picks.clear();
         self.x.moves.clear();
+        self.x.last = None;
+        // Everything a message still offers to undo was done in the folder that goes.
+        self.x.renames.clear();
+        self.toasts = Toasts::new(Message::CloseToast);
+        self.x.toasts_of += 1;
         self.x.deleted_folders.clear();
         self.x.folder_edit = None;
         self.x.moving = None;
         self.x.menu = None;
-        let vault = match Vault::open(&path) {
-            Ok(mut v) => {
-                v.set_merger(super::sync_ops::merge_texts);
-                v
-            }
-            Err(_) => {
-                log("the chosen notes folder could not be opened");
-                let _ = self.toasts.push(Toast::new(fl!("vault-switch-failed")));
-                return;
-            }
-        };
         self.watcher = None;
         self.watcher = start_watcher(vault.root(), &self.fs_tx);
-        let count = vault.len();
         self.vault = vault;
-        self.open = None;
+        self.missing = false;
+        self.desk.clear();
         self.popup = None;
         self.nav = Nav::All;
         self.query.clear();
+        self.take_in_kept();
         self.refresh_list();
         self.select_first_if_none_visible();
-        log(&format!("vault switched, {count} notes"));
         self.sync_vault_changed();
-        self.config.vault = path.to_string_lossy().into_owned();
-        if let Some(h) = &self.config_handle {
-            use cosmic::cosmic_config::CosmicConfigEntry;
-            let _ = self.config.write_entry(h);
-        }
-        let _ = self.toasts.push(
-            Toast::new(fl!("vault-switched", count = count)).duration(Duration::from_secs(4)),
-        );
+        true
     }
 }

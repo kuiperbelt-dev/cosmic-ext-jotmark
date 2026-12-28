@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Jotmark
+GenericName=Notes
+Comment=A notes app that keeps Markdown files in a folder
+Keywords=notes;markdown;memo;checklist;obsidian;
+Exec=cosmic-ext-jotmark
+Actions=QuickNote;
+Icon=dev.kuiperbelt.Jotmark
+Terminal=false
+Categories=Office;TextEditor;
+StartupNotify=true
+StartupWMClass=io.github.prestonbrown.cosmic_ext_jotmark
+
+[Desktop Action QuickNote]
+Name=Quick Note
+Exec=cosmic-ext-jotmark quick-note

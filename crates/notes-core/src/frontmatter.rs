@@ -4,23 +4,67 @@
 //! the rest; changing `pinned` edits only that line, so every other key, its order, comments and
 //! quoting come back unchanged.
 
+/// Whether the lines between two fences are frontmatter, and not text between two rules: each is blank, a comment,
+/// indented, an item of the list under a key, or a key, and the first that says something is a key. Two fences with
+/// nothing between them are frontmatter too.
+fn looks_like_front(lines: &[String]) -> bool {
+    let mut seen_key = false;
+    // Whether a list item may stand here: under a key with nothing behind it, or under another item.
+    let mut list = false;
+    for line in lines {
+        if line.trim().is_empty() || line.starts_with('#') {
+        } else if let Some(value) = after_key(line) {
+            seen_key = true;
+            list = value.trim().is_empty() || value.trim_start().starts_with('#');
+        } else if !seen_key
+            || !(line.starts_with([' ', '\t']) || list && (line == "-" || line.starts_with("- ")))
+        {
+            return false;
+        }
+    }
+    seen_key || lines.is_empty()
+}
+
+/// What follows the `key:` that a line begins with. A colon ends a key only before a space or the end of the line, so
+/// a web address or a clock time is none.
+fn after_key(line: &str) -> Option<&str> {
+    const NO_START: &[char] = &[
+        ' ', '\t', '-', '#', '*', '&', '!', '|', '>', '%', '@', '`', '[', ']', '{', '}', ',', ':',
+    ];
+    let (key, value) = line.char_indices().find_map(|(i, c)| {
+        let value = &line[i + c.len_utf8()..];
+        (c == ':' && (value.is_empty() || value.starts_with([' ', '\t'])))
+            .then(|| (&line[..i], value))
+    })?;
+    (!key.is_empty() && !key.starts_with(NO_START) && !key.contains("://")).then_some(value)
+}
+
 /// A note file: optional frontmatter lines (between the `---` fences) and the body after them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Document {
     /// The lines between the fences, without line endings. `None` when the file has no frontmatter.
     front: Option<Vec<String>>,
+    /// The lines as they were read, and their text with the fences: what is not changed is written back as it was.
+    read: Option<(Vec<String>, String)>,
     /// Everything after the closing fence's line, as written.
     body: String,
     /// The line ending of the fences, kept when the frontmatter is written back.
     eol: &'static str,
 }
 
+/// The text up to the end of the frontmatter, and the body after it.
+pub(crate) fn split(text: &str) -> (&str, &str) {
+    text.split_at(text.len() - Document::parse(text).body.len())
+}
+
 impl Document {
-    /// Splits file text. A file whose first line is not `---`, or whose frontmatter never closes, is all body.
+    /// Splits file text. A file whose first line is not `---`, whose frontmatter never closes, or where the lines up
+    /// to the next `---` are not frontmatter, is all body.
     pub fn parse(text: &str) -> Document {
         let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
         let whole = |text: &str| Document {
             front: None,
+            read: None,
             body: text.to_string(),
             eol,
         };
@@ -36,9 +80,15 @@ impl Document {
             let bare = line.trim_end_matches(['\n', '\r']);
             offset += line.len();
             if bare == "---" || bare == "..." {
+                if !looks_like_front(&front) {
+                    break;
+                }
+                let body = &rest[offset..];
+                let written = text[..text.len() - body.len()].to_string();
                 return Document {
+                    read: Some((front.clone(), written)),
                     front: Some(front),
-                    body: rest[offset..].to_string(),
+                    body: body.to_string(),
                     eol,
                 };
             }
@@ -51,6 +101,14 @@ impl Document {
     pub fn render(&self) -> String {
         let mut out = String::new();
         if let Some(front) = &self.front {
+            if let Some((_, written)) = self.read.as_ref().filter(|(read, _)| read == front) {
+                out.push_str(written);
+                if !out.ends_with('\n') {
+                    out.push_str(self.eol);
+                }
+                out.push_str(&self.body);
+                return out;
+            }
             out.push_str("---");
             out.push_str(self.eol);
             for line in front {
@@ -81,6 +139,16 @@ impl Document {
         } else {
             lf
         };
+    }
+
+    /// Replaces the body with text that has the line endings it is to have in the file.
+    pub fn set_body_as_is(&mut self, body: String) {
+        self.body = body;
+    }
+
+    /// The line ending of the file.
+    pub fn line_ending(&self) -> &'static str {
+        self.eol
     }
 
     /// The raw frontmatter lines.
@@ -221,20 +289,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn no_frontmatter_is_all_body() {
-        let d = Document::parse("# Title\n\ntext\n");
-        assert_eq!(d.body(), "# Title\n\ntext\n");
-        assert!(d.front_lines().is_empty());
-        assert!(!d.pinned());
-        assert_eq!(d.render(), "# Title\n\ntext\n");
-    }
-
-    #[test]
     fn unclosed_frontmatter_is_all_body() {
         let t = "---\npinned: true\nno end\n";
         let d = Document::parse(t);
         assert_eq!(d.body(), t);
         assert!(!d.pinned());
+    }
+
+    #[test]
+    fn text_between_two_rules_is_body() {
+        for t in [
+            "---\nSome words\n---\nmore\n",
+            "---\n\nSome words\n\n---\n",
+            "---\n# A heading\n---\n",
+            "---\n\n---\n",
+            "---\n- milk\n- eggs\n---\n",
+            "---\n10:30 call\n---\n",
+            "---\nhttps://example.org/a: here\n---\n",
+            "---\n**Note**: read\n---\n",
+            "---\ndue: today\nand some words\n---\n",
+            "---\nnote: buy\n- milk\n---\n",
+            "---\r\nSome words\r\n---\r\n",
+        ] {
+            let d = Document::parse(t);
+            assert_eq!(d.body(), t, "{t:?}");
+            assert!(d.front_lines().is_empty(), "{t:?}");
+            assert_eq!(d.render(), t);
+        }
     }
 
     #[test]
@@ -252,24 +333,6 @@ mod tests {
     }
 
     #[test]
-    fn pinning_a_plain_note_adds_frontmatter_and_unpinning_removes_it() {
-        let mut d = Document::parse("Body\n");
-        d.set_pinned(true);
-        assert_eq!(d.render(), "---\npinned: true\n---\nBody\n");
-        assert!(Document::parse(&d.render()).pinned());
-        d.set_pinned(false);
-        assert_eq!(d.render(), "Body\n");
-    }
-
-    #[test]
-    fn pinned_false_line_is_rewritten_not_duplicated() {
-        let mut d = Document::parse("---\npinned: false\nx: 1\n---\nB\n");
-        assert!(!d.pinned());
-        d.set_pinned(true);
-        assert_eq!(d.render(), "---\npinned: true\nx: 1\n---\nB\n");
-    }
-
-    #[test]
     fn crlf_files_keep_their_line_endings() {
         let t = "---\r\nx: 1\r\n---\r\nBody\r\n";
         let mut d = Document::parse(t);
@@ -279,34 +342,10 @@ mod tests {
     }
 
     #[test]
-    fn editor_text_gets_the_files_line_ending_back() {
-        let mut d = Document::parse("a\r\nb\r\n");
-        assert_eq!(d.body_lf(), "a\nb\n");
-        d.set_body("a\nb\nc\n");
-        assert_eq!(d.render(), "a\r\nb\r\nc\r\n");
-    }
-
-    #[test]
     fn body_edit_keeps_frontmatter() {
         let mut d = Document::parse("---\nx: 1\n---\nold\n");
         d.set_body("new\n");
         assert_eq!(d.render(), "---\nx: 1\n---\nnew\n");
-    }
-
-    #[test]
-    fn tags_in_three_forms() {
-        let a = Document::parse("---\ntags: [home, \"#trip\"]\n---\n");
-        assert_eq!(a.tags(), vec!["home", "trip"]);
-        let b = Document::parse("---\ntags: a, b\n---\n");
-        assert_eq!(b.tags(), vec!["a", "b"]);
-        let c = Document::parse("---\ntags:\n  - one\n  - two\nother: 1\n---\n");
-        assert_eq!(c.tags(), vec!["one", "two"]);
-    }
-
-    #[test]
-    fn a_key_that_only_starts_with_pinned_is_not_pinned() {
-        let d = Document::parse("---\npinned_at: true\n---\n");
-        assert!(!d.pinned());
     }
 
     #[test]

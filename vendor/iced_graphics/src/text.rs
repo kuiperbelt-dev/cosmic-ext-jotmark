@@ -80,7 +80,7 @@ impl Text {
                 clip_bounds,
                 transformation,
                 ..
-            } => Rectangle::new(*position, paragraph.min_bounds)
+            } => with_ink(Rectangle::new(*position, paragraph.min_bounds))
                 .intersection(clip_bounds)
                 .map(|bounds| bounds * *transformation),
             Text::Editor {
@@ -114,6 +114,21 @@ impl Text {
             }
             Text::Raw { raw, .. } => Some(raw.clip_bounds),
         }
+    }
+}
+
+/// How far ink may stand out of the room that the rows of a text take, at the left and right: letters lean over the end
+/// of their row, and their soft edge takes one more pixel.
+pub(crate) const INK: f32 = 6.0;
+
+/// The room of the rows of a paragraph with their ink. Damage without it leaves that of the last frame. What
+/// [`paragraph::Weak`] has as its width goes to the end of the ink at the right. At the left this is one pixel, as around a
+/// quad, and [`damage::group`](crate::damage::group) adds the others.
+fn with_ink(rows: Rectangle) -> Rectangle {
+    Rectangle {
+        x: rows.x - 1.0,
+        width: rows.width + 1.0,
+        ..rows
     }
 }
 

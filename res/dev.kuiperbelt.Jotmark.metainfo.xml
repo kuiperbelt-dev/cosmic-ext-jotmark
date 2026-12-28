@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<component type="desktop-application">
+  <id>dev.kuiperbelt.Jotmark</id>
+  <replaces><id>io.github.prestonbrown.cosmic_ext_jotmark</id></replaces>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Jotmark</name>
+  <summary>Notes app that keeps Markdown files, for the COSMIC™ desktop</summary>
+
+  <developer id="io.github.prestonbrown">
+    <name>Preston Brown</name>
+  </developer>
+
+  <description>
+    <p>
+      Jotmark is a notes app. It keeps every note as a Markdown file in a folder that Obsidian can open as a vault.
+    </p>
+    <ul>
+      <li>Folders you can make, rename and rearrange, tags, pinned notes and search</li>
+      <li>Checklists, tables, pictures and links between notes</li>
+      <li>Quick Note for writing something down without opening the app</li>
+      <li>Import from a Google Keep export</li>
+      <li>Sync with a WebDAV folder on your own server, with conflicts kept for you to settle</li>
+    </ul>
+  </description>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>Folders, the note list and an open note</caption>
+      <image>https://raw.githubusercontent.com/kuiperbelt-dev/cosmic-ext-jotmark/main/docs/images/main.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Quick Note</caption>
+      <image>https://raw.githubusercontent.com/kuiperbelt-dev/cosmic-ext-jotmark/main/docs/images/quick-note.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A sync conflict</caption>
+      <image>https://raw.githubusercontent.com/kuiperbelt-dev/cosmic-ext-jotmark/main/docs/images/conflict.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Import from Google Keep</caption>
+      <image>https://raw.githubusercontent.com/kuiperbelt-dev/cosmic-ext-jotmark/main/docs/images/keep-import.png</image>
+    </screenshot>
+  </screenshots>
+
+  <launchable type="desktop-id">dev.kuiperbelt.Jotmark.desktop</launchable>
+
+  <url type="homepage">https://github.com/kuiperbelt-dev/cosmic-ext-jotmark</url>
+
+  <content_rating type="oars-1.1"/>
+
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+
+  <provides>
+    <id>io.github.prestonbrown.cosmic_ext_jotmark</id>
+    <binary>cosmic-ext-jotmark</binary>
+  </provides>
+
+  <releases>
+    <release version="0.1.2" date="2026-12-28">
+      <description>
+        <ul>
+          <li>Notes look finished while you write, with no Markdown signs; the earlier editor is a setting</li>
+          <li>Settings, keyboard shortcuts and About open beside your notes</li>
+          <li>A new sidebar that Tab reaches, and a search box that works in narrow windows</li>
+          <li>Check marks in the View menu</li>
+          <li>New icon color; your notes, settings and sync account come along</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.1.1" date="2026-12-26">
+      <description>
+        <ul>
+          <li>Connecting to Nextcloud is easier: its address, your user name and an app password</li>
+          <li>A changed app password can be entered again with Sign in…</li>
+          <li>Fixes a way a newer change could be written over when syncing with Nextcloud</li>
+          <li>Clearer messages when sync cannot connect</li>
+          <li>Double-clicking an entry in a menu no longer closes the app</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-12-25">
+      <description>
+        <p>First version.</p>
+      </description>
+    </release>
+  </releases>
+</component>

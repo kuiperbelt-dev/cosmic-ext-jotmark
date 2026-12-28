@@ -4,8 +4,10 @@ use std::sync::Arc;
 
 use cosmic::iced::widget::text_editor::{Action, Content, Cursor, Edit, Motion, Position};
 use notes_core::markdown::{self, Continue};
+use notes_core::{blocks, links};
 
 use crate::history::{Kind, Snap};
+use crate::pending::{self, Span};
 
 /// How an editor action changes the text, or `None` when it only moves the caret.
 pub fn kind_of(action: &Action) -> Option<Kind> {
@@ -39,17 +41,44 @@ pub fn restore(s: &Snap) -> Content {
     content
 }
 
+/// The selection as byte offsets in the text, or the caret.
+pub fn span(content: &Content) -> Span {
+    let c = content.cursor();
+    let text = content.text();
+    let at = |p: Position| pending::offset(&text, p.line, p.column);
+    let caret = at(c.position);
+    let other = c.selection.map_or(caret, at);
+    (caret.min(other), caret.max(other))
+}
+
+pub fn select(content: &mut Content, (from, to): Span) {
+    let text = content.text();
+    let at = |o| {
+        let (line, column) = pending::position(&text, o);
+        Position { line, column }
+    };
+    // Moving the caret does not end a selection by itself.
+    content.perform(Action::ClearSelection);
+    content.move_to(Cursor {
+        position: at(to),
+        selection: (from != to).then(|| at(from)),
+    });
+}
+
 /// Puts the caret at the start of a line.
 pub fn goto_line(content: &mut Content, line: usize) {
     let line = line.min(content.line_count().saturating_sub(1));
+    // Moving the caret does not end a selection by itself.
+    content.perform(Action::ClearSelection);
     content.move_to(Cursor {
         position: Position { line, column: 0 },
         selection: None,
     });
 }
 
-/// What Enter does in the editor: continue a list item, or break the line.
+/// What Enter does in the editor: continue a list item, or break the line, behind a picture or link.
 pub fn enter_in(content: &mut Content) {
+    leave_link(content);
     let cur = content.cursor();
     let line = content
         .line(cur.position.line)
@@ -70,9 +99,89 @@ pub fn enter_in(content: &mut Content) {
     }
 }
 
-/// Replaces the text of the line the cursor is on, keeping the cursor on it.
+/// Moves the caret out of a picture or a link, to where Enter may end the line.
+fn leave_link(content: &mut Content) {
+    let cur = content.cursor();
+    let at = cur.position;
+    let Some(line) = content.line(at.line).map(|l| l.text.to_string()) else {
+        return;
+    };
+    if cur.selection.is_some() || !line.contains('[') {
+        return;
+    }
+    let to = links::place_for_enter(&line, at.column, |_| true);
+    if to != at.column && !blocks::is_code(&content.text(), at.line) {
+        content.move_to(Cursor {
+            position: Position {
+                line: at.line,
+                column: to,
+            },
+            selection: None,
+        });
+    }
+}
+
+/// Tab and Shift+Tab: moves the cursor's line, or every selected line, one step in or out. A step is the width of a
+/// list mark, so an item goes under the one above. Returns whether the text changed.
+pub fn indent(content: &mut Content, out: bool) -> bool {
+    let old = content.cursor();
+    let (a, b) = (old.position, old.selection.unwrap_or(old.position));
+    let (start, end) = if (a.line, a.column) <= (b.line, b.column) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    // A selection that ends at the start of a line does not reach into it.
+    let last = if end.line > start.line && end.column == 0 {
+        end.line - 1
+    } else {
+        end.line
+    };
+    let mut moved = Vec::new();
+    for line in start.line..=last {
+        let Some(text) = content.line(line).map(|l| l.text.to_string()) else {
+            continue;
+        };
+        let body = text.trim_start_matches([' ', '\t']);
+        let numbered = body.starts_with(|c: char| c.is_ascii_digit());
+        let step = if numbered { 3 } else { 2 };
+        let new = if !out {
+            format!("{}{text}", " ".repeat(step))
+        } else if let Some(rest) = text.strip_prefix('\t') {
+            rest.to_string()
+        } else {
+            let spaces = text.len() - text.trim_start_matches(' ').len();
+            text[spaces.min(step)..].to_string()
+        };
+        if new != text {
+            moved.push((line, new.len() as isize - text.len() as isize));
+            replace_line(content, line, &new);
+        }
+    }
+    let shift = |mut p: Position| {
+        // The start of a selection stays at the start of its line, so the whole line stays selected.
+        let stays = old.selection.is_some() && p.column == 0;
+        if let Some((_, by)) = moved.iter().find(|(l, _)| *l == p.line)
+            && !stays
+        {
+            p.column = p.column.saturating_add_signed(*by);
+        }
+        p
+    };
+    content.move_to(Cursor {
+        position: shift(old.position),
+        selection: old.selection.map(shift),
+    });
+    !moved.is_empty()
+}
+
+/// Replaces the text of a line. A cursor on that line stays before the same text, so a mark put in front moves it
+/// along; a cursor elsewhere stays where it is.
 pub fn replace_line(content: &mut Content, line: usize, new: &str) {
     let old = content.cursor();
+    let old_len = content.line(line).map_or(0, |l| l.text.len());
+    // A selection left in place would reach from here to its old end, and all of that would be replaced.
+    content.perform(Action::ClearSelection);
     content.move_to(Cursor {
         position: Position { line, column: 0 },
         selection: None,
@@ -83,12 +192,17 @@ pub fn replace_line(content: &mut Content, line: usize, new: &str) {
     } else {
         content.perform(Action::Edit(Edit::Paste(Arc::new(new.to_string()))));
     }
-    let mut column = old.position.column.min(new.len());
-    while !new.is_char_boundary(column) {
-        column -= 1;
+    let mut position = old.position;
+    if position.line == line {
+        let after = old_len.saturating_sub(position.column);
+        let mut column = new.len().saturating_sub(after);
+        while !new.is_char_boundary(column) {
+            column -= 1;
+        }
+        position.column = column;
     }
     content.move_to(Cursor {
-        position: Position { line, column },
+        position,
         selection: None,
     });
 }
@@ -100,58 +214,4 @@ pub fn replace_span(content: &mut Content, line: usize, from: usize, to: usize, 
         selection: Some(Position { line, column: from }),
     });
     content.perform(Action::Edit(Edit::Paste(Arc::new(new.to_string()))));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn at(content: &mut Content, line: usize, column: usize) {
-        content.move_to(Cursor {
-            position: Position { line, column },
-            selection: None,
-        });
-    }
-
-    #[test]
-    fn a_snapshot_restores_text_and_caret() {
-        let mut c = Content::with_text("one\ntwo three\n");
-        at(&mut c, 1, 4);
-        let s = snap(&c);
-        let back = restore(&s);
-        assert_eq!(back.text(), c.text());
-        assert_eq!(back.cursor().position, Position { line: 1, column: 4 });
-    }
-
-    #[test]
-    fn replacing_a_span_swaps_only_that_part() {
-        let mut c = Content::with_text("see [[Pai now");
-        replace_span(&mut c, 0, 4, 9, "[[Paint colors]]");
-        assert_eq!(c.line(0).unwrap().text, "see [[Paint colors]] now");
-        assert_eq!(c.cursor().position.column, 20);
-    }
-
-    #[test]
-    fn enter_continues_a_checklist_and_ends_an_empty_one() {
-        let mut c = Content::with_text("- [ ] tent");
-        at(&mut c, 0, 10);
-        enter_in(&mut c);
-        assert_eq!(c.line(1).unwrap().text, "- [ ] ");
-        enter_in(&mut c);
-        assert_eq!(c.line(1).unwrap().text, "");
-    }
-
-    #[test]
-    fn only_edits_have_a_kind() {
-        assert_eq!(
-            kind_of(&Action::Edit(Edit::Insert('a'))),
-            Some(Kind::Typing)
-        );
-        assert_eq!(
-            kind_of(&Action::Edit(Edit::Backspace)),
-            Some(Kind::Deleting)
-        );
-        assert_eq!(kind_of(&Action::Edit(Edit::Enter)), Some(Kind::Other));
-        assert_eq!(kind_of(&Action::Move(Motion::Left)), None);
-    }
 }

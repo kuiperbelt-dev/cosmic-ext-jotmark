@@ -5,8 +5,10 @@ use std::time::Duration;
 use cosmic::app::Task;
 use cosmic::widget;
 use cosmic::widget::toaster::Toast;
+use notes_core::folders::moved;
 
 use super::extras::Untagged;
+use super::unsaved::Why;
 use super::{App, Message, Nav, log};
 use crate::fl;
 
@@ -29,32 +31,24 @@ fn names_a_note(typed: &str) -> bool {
 }
 
 impl App {
-    /// The open note's file name without `.md`.
-    pub fn open_stem(&self) -> Option<String> {
-        let rel = self.open_rel()?;
-        let name = rel.rsplit('/').next().unwrap_or(rel);
-        Some(name.trim_end_matches(".md").to_string())
-    }
-
     pub(super) fn rename_open(&mut self) -> Task<Message> {
-        let (Some(stem), Some(rel)) = (self.open_stem(), self.open_rel().map(str::to_string))
-        else {
+        // What was just typed can be the title, and the file gets its name from that now, not while the dialog is up.
+        self.save_now();
+        self.name_left();
+        let Some(rel) = self.open_rel().map(str::to_string) else {
+            return Task::none();
+        };
+        let Some(name) = self.vault.name_to_edit(&rel) else {
             return Task::none();
         };
         self.popup = None;
         self.x.rename_of = rel;
-        self.x.rename_input = Some(stem);
+        self.x.rename_input = Some(name);
         self.x.rename_error = None;
         Task::batch([
             widget::text_input::focus(self.x.rename_id.clone()),
             widget::text_input::select_all(self.x.rename_id.clone()),
         ])
-    }
-
-    /// Takes the dialog down and gives the keyboard back to the note's text.
-    pub(super) fn close_rename(&mut self) -> Task<Message> {
-        self.x.rename_input = None;
-        self.focus_editor()
     }
 
     pub(super) fn rename_submit(&mut self) -> Task<Message> {
@@ -68,19 +62,26 @@ impl App {
         self.save_now();
         // The note the dialog was opened for, which need not be the open one any more.
         let rel = self.x.rename_of.clone();
-        if self.vault.note(&rel).is_none() {
-            return self.close_rename();
+        let shown = self.vault.name_to_edit(&rel);
+        if shown.is_none_or(|n| n == name.trim()) {
+            self.x.rename_input = None;
+            return Task::none();
         }
         let showing = self.open_rel().map(str::to_string);
         match self.vault.rename(&rel, &name) {
-            Ok(r) if r.old == r.new => self.close_rename(),
+            Ok(r) if r.old == r.new && r.edits.is_empty() => {
+                self.x.rename_input = None;
+                Task::none()
+            }
             Ok(r) => {
-                let close = self.close_rename();
+                self.x.rename_input = None;
                 let links = r.edits.len();
                 log(&format!("note renamed, {links} notes rewritten"));
+                self.desk.moved(&r.old, &r.new);
+                let showing = showing.map(|s| moved(&s, &r.old, &r.new));
                 self.refresh_list();
                 match showing {
-                    Some(s) if s != r.old => self.open_note(&s),
+                    Some(s) if s != r.new => self.open_note(&s),
                     _ => self.open_note(&r.new),
                 }
                 self.x.rename_seq += 1;
@@ -88,40 +89,38 @@ impl App {
                 // An older rename to this name no longer has a note of its own to move back.
                 self.x.renames.retain(|(_, older)| older.new != r.new);
                 self.x.renames.push((n, r));
-                let toast = self
-                    .toasts
-                    .push(
-                        Toast::new(fl!("renamed", count = links))
-                            .action(fl!("trash-undo"), move |toast| {
-                                Message::ToastUndo(toast, Box::new(Message::UndoRename(n)))
-                            })
-                            .duration(Duration::from_secs(8)),
-                    )
-                    .map(cosmic::Action::App);
-                Task::batch([close, toast])
+                self.timed_toast(
+                    Toast::new(fl!("renamed", count = links))
+                        .action(fl!("trash-undo"), move |toast| {
+                            Message::ToastUndo(toast, Box::new(Message::UndoRename(n)))
+                        })
+                        .duration(Duration::from_secs(8)),
+                )
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 self.x.rename_error = Some(fl!("rename-taken"));
                 Task::none()
             }
-            Err(_) => {
+            Err(e) => {
                 log("renaming failed");
-                self.save_failed = true;
-                self.close_rename()
+                self.x.rename_input = None;
+                self.say_refused(&Why::of(&e))
             }
         }
     }
 
     pub(super) fn undo_rename(&mut self, n: u64) -> Task<Message> {
+        // Saving can name the file, which the rename then follows.
+        self.save_now();
         let Some(i) = self.x.renames.iter().position(|(seq, _)| *seq == n) else {
             return Task::none();
         };
         let (_, r) = self.x.renames.remove(i);
-        self.save_now();
         let showing = self.open_rel().map(str::to_string);
         match self.vault.undo_rename(&r) {
             Ok(skipped) => {
                 log(&format!("rename undone, {skipped} notes left as they were"));
+                self.desk.moved(&r.new, &r.old);
                 self.refresh_list();
                 let back = match showing {
                     Some(s) if s == r.new => r.old.clone(),
@@ -133,20 +132,18 @@ impl App {
             }
             Err(_) => {
                 log("undoing the rename failed");
-                self.toasts
-                    .push(Toast::new(fl!("rename-undo-failed")))
-                    .map(cosmic::Action::App)
+                self.timed_toast(Toast::new(fl!("rename-undo-failed")))
             }
         }
     }
 
     /// The open note's tags: those in its frontmatter (editable) and those only written as `#tag` in the text.
     pub fn open_tags(&self) -> (Vec<String>, Vec<String>) {
-        let Some(o) = self.open.as_ref() else {
+        let Some(o) = self.desk.get() else {
             return (Vec::new(), Vec::new());
         };
         let front = o.doc.tags();
-        let inline = notes_core::markdown::inline_tags(&o.content.text())
+        let inline = notes_core::markdown::inline_tags(&o.text.body())
             .into_iter()
             .filter(|t| !front.contains(t))
             .collect();
@@ -162,8 +159,17 @@ impl App {
         }
     }
 
+    /// The open note's own tags, for a change to them. Those that were just typed as frontmatter count.
+    fn tags_to_change(&mut self) -> Vec<String> {
+        let Some(o) = self.desk.get_mut() else {
+            return Vec::new();
+        };
+        o.read_front();
+        o.doc.tags()
+    }
+
     fn set_tags(&mut self, tags: Vec<String>) {
-        let Some(o) = self.open.as_mut() else { return };
+        let Some(o) = self.desk.get_mut() else { return };
         o.doc.set_tags(&tags);
         o.dirty = true;
         self.save_now();
@@ -175,7 +181,7 @@ impl App {
         if tag.is_empty() {
             return Task::none();
         }
-        let mut tags = self.open_tags().0;
+        let mut tags = self.tags_to_change();
         if !tags.contains(&tag) {
             tags.push(tag);
             self.set_tags(tags);
@@ -184,17 +190,17 @@ impl App {
     }
 
     pub(super) fn tag_remove(&mut self, tag: &str) -> Task<Message> {
-        let mut tags = self.open_tags().0;
+        let mut tags = self.tags_to_change();
         let Some(at) = tags.iter().position(|t| t == tag) else {
             return Task::none();
         };
         tags.remove(at);
-        let Some(o) = self.open.as_ref() else {
+        let Some(o) = self.desk.get() else {
             return Task::none();
         };
         let (rel, before) = (o.rel.clone(), o.doc.front());
         self.set_tags(tags);
-        let Some(after) = self.open.as_ref().map(|o| o.doc.front()) else {
+        let Some(after) = self.desk.get().map(|o| o.doc.front()) else {
             return Task::none();
         };
         self.x.undo_seq += 1;
@@ -224,11 +230,8 @@ impl App {
             self.refresh_list();
             self.open_note(&u.rel);
         }
-        let Some(o) = self.open.as_mut() else {
-            return self
-                .toasts
-                .push(Toast::new(fl!("tag-undo-failed")))
-                .map(cosmic::Action::App);
+        let Some(o) = self.desk.get_mut() else {
+            return self.timed_toast(Toast::new(fl!("tag-undo-failed")));
         };
         // Put the lines back as they were written, unless the frontmatter has changed since.
         if o.doc.front() == u.after {
@@ -247,27 +250,14 @@ impl App {
 
     /// A toast that says what was done, with Undo.
     pub(super) fn offer_undo(&mut self, said: String, undo: Message) -> Task<Message> {
-        self.toasts
-            .push(
-                Toast::new(said)
-                    .action(fl!("undo"), move |toast| {
-                        Message::ToastUndo(toast, Box::new(undo.clone()))
-                    })
-                    .duration(Duration::from_secs(8)),
-            )
-            .map(cosmic::Action::App)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::clean_tag;
-
-    #[test]
-    fn a_typed_tag_loses_its_hash_spaces_and_brackets() {
-        assert_eq!(clean_tag("  #Trip plans "), "Trip-plans");
-        assert_eq!(clean_tag("[a,b]"), "ab");
-        assert_eq!(clean_tag("##"), "");
-        assert_eq!(clean_tag("-x-"), "x");
+        // Ctrl+Z is not for an earlier delete or move any more.
+        self.x.last = None;
+        self.timed_toast(
+            Toast::new(said)
+                .action(fl!("undo"), move |toast| {
+                    Message::ToastUndo(toast, Box::new(undo.clone()))
+                })
+                .duration(Duration::from_secs(8)),
+        )
     }
 }

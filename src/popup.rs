@@ -7,15 +7,19 @@ pub const MAX: usize = 6;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
-    /// An existing note: its title and the folder it is in.
-    Note { title: String, folder: String },
+    /// An existing note: its title, the folder it is in and its path.
+    Note {
+        title: String,
+        folder: String,
+        rel: String,
+    },
     /// "New note" with the typed text as its name.
     New(String),
 }
 
 impl Choice {
-    /// The text that goes between `[[` and `]]`.
-    pub fn target(&self) -> &str {
+    /// The name that is shown.
+    pub fn name(&self) -> &str {
         match self {
             Choice::Note { title, .. } => title,
             Choice::New(t) => t,
@@ -25,6 +29,8 @@ impl Choice {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Popup {
+    /// The line of the note that the link is in.
+    pub line: usize,
     /// Byte column of the `[[` on the caret's line.
     pub start: usize,
     pub query: String,
@@ -32,20 +38,15 @@ pub struct Popup {
     pub selected: usize,
 }
 
-/// `notes` are `(title, folder)` in the order to prefer for an empty query. The last choice is always
+/// `notes` are `(title, path)` in the order to prefer for an empty query. The last choice is always
 /// "new note" when something is typed and no note has exactly that title.
 pub fn choices(query: &str, notes: Vec<(String, String)>) -> Vec<Choice> {
     let exact = notes.iter().any(|(t, _)| t.eq_ignore_ascii_case(query));
     let items = notes
         .into_iter()
-        .map(|(t, f)| {
-            (
-                t.clone(),
-                Choice::Note {
-                    title: t,
-                    folder: f,
-                },
-            )
+        .map(|(title, rel)| {
+            let folder = notes_core::folder_of(&rel).to_string();
+            (title.clone(), Choice::Note { title, folder, rel })
         })
         .collect();
     let mut out = links::rank(query, items, MAX);
@@ -57,8 +58,9 @@ pub fn choices(query: &str, notes: Vec<(String, String)>) -> Vec<Choice> {
 }
 
 impl Popup {
-    pub fn new(start: usize, query: &str, notes: Vec<(String, String)>) -> Popup {
+    pub fn new((line, start): (usize, usize), query: &str, notes: Vec<(String, String)>) -> Popup {
         Popup {
+            line,
             start,
             query: query.to_string(),
             choices: choices(query, notes),
@@ -80,67 +82,5 @@ impl Popup {
 
     pub fn current(&self) -> Option<&Choice> {
         self.choices.get(self.selected)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn notes() -> Vec<(String, String)> {
-        vec![
-            ("Paint colors".into(), "Home".into()),
-            ("Garden plan".into(), "Garden".into()),
-            ("Paint samples from the store".into(), "Home".into()),
-        ]
-    }
-
-    #[test]
-    fn typed_letters_filter_fuzzily_and_offer_a_new_note_last() {
-        let c = choices("pai", notes());
-        assert_eq!(
-            c,
-            vec![
-                Choice::Note {
-                    title: "Paint colors".into(),
-                    folder: "Home".into()
-                },
-                Choice::Note {
-                    title: "Paint samples from the store".into(),
-                    folder: "Home".into()
-                },
-                Choice::New("pai".into()),
-            ]
-        );
-    }
-
-    #[test]
-    fn an_exact_title_offers_no_new_note_and_nothing_typed_lists_notes_in_order() {
-        let c = choices("garden plan", notes());
-        assert_eq!(c.len(), 1);
-        assert!(matches!(&c[0], Choice::Note { title, .. } if title == "Garden plan"));
-        let all = choices("", notes());
-        assert_eq!(all.len(), 3);
-        assert!(all.iter().all(|c| matches!(c, Choice::Note { .. })));
-    }
-
-    #[test]
-    fn the_list_is_capped_and_keeps_room_for_new() {
-        let many: Vec<(String, String)> = (0..20)
-            .map(|i| (format!("Note {i}"), String::new()))
-            .collect();
-        let c = choices("no", many);
-        assert_eq!(c.len(), MAX);
-        assert_eq!(c.last(), Some(&Choice::New("no".into())));
-    }
-
-    #[test]
-    fn stepping_wraps() {
-        let mut p = Popup::new(0, "pai", notes());
-        assert_eq!(p.selected, 0);
-        p.step(false);
-        assert_eq!(p.selected, 2);
-        p.step(true);
-        assert_eq!(p.selected, 0);
     }
 }

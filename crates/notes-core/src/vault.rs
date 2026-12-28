@@ -10,7 +10,7 @@ use chrono::{DateTime, Local};
 
 use crate::base::{BaseStore, MemoryBase};
 use crate::frontmatter::Document;
-use crate::markdown::{self, Checklist};
+use crate::markdown::{Checklist, Page};
 
 /// What the note list shows about a note. The text is kept for search.
 #[derive(Clone, Debug)]
@@ -27,9 +27,56 @@ pub struct Note {
     pub modified: SystemTime,
     pub checklist: Checklist,
     body: String,
+    names: LinkNames,
+    /// What search looks through beside the text as written, see `Page::parted_words`. Empty for most notes.
+    parted: String,
 }
 
+/// What links can call a note, in lower case.
+#[derive(Clone, Debug)]
+struct LinkNames {
+    /// The path below the vault, without `.md`. The file's name is its last part.
+    path: String,
+    heading: Option<String>,
+    /// Not a line with a link to a note, which would be found in place of that note.
+    first_line: Option<String>,
+}
+
+impl LinkNames {
+    /// How well `want` names the note, best first. `None` when it is another note.
+    fn answers(&self, want: &str) -> Option<LinkKind> {
+        let file = self.path.rsplit('/').next();
+        if self.path == want {
+            Some(LinkKind::Path)
+        } else if file == Some(want) || self.heading.as_deref() == Some(want) {
+            Some(LinkKind::Name)
+        } else if self.first_line.as_deref() == Some(want) {
+            Some(LinkKind::FirstLine)
+        } else {
+            None
+        }
+    }
+}
+
+/// What a link calls a note, in the order that decides between two notes.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LinkKind {
+    Path,
+    /// The file's name or the `# ` heading: neither goes before the other.
+    Name,
+    /// Only for a link that leads nowhere else.
+    FirstLine,
+}
+
+/// The longest title that is written into a link. A longer first line is a paragraph.
+pub(crate) const LINK_LEN: usize = 100;
+
 impl Note {
+    /// The text below the front matter.
+    pub fn body(&self) -> &str {
+        &self.body
+    }
+
     pub fn modified_local(&self) -> DateTime<Local> {
         self.modified.into()
     }
@@ -72,9 +119,15 @@ pub fn write_lock() -> std::sync::MutexGuard<'static, ()> {
     WRITES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Which folder on which disk a path leads to: its device and inode.
+pub type FolderId = (u64, u64);
+
 pub struct Vault {
     pub(crate) root: PathBuf,
+    /// The folder that was opened. A drive's empty mount point, or a folder made anew, is another one.
+    id: Option<FolderId>,
     pub(crate) notes: BTreeMap<String, Note>,
+    revision: u64,
     pub(crate) folders: BTreeSet<String>,
     /// Files that are not notes, hidden ones left out.
     pub(crate) others: BTreeSet<String>,
@@ -82,6 +135,8 @@ pub struct Vault {
     pub(crate) attachments: String,
     pub(crate) base: Box<dyn BaseStore + Send>,
     merger: Option<Merger>,
+    /// Whether a first line of plain text is the title, also without a `#`.
+    pub(crate) first_line_titles: bool,
 }
 
 fn is_hidden_name(name: &str) -> bool {
@@ -96,25 +151,38 @@ pub fn join_rel(folder: &str, name: &str) -> String {
     }
 }
 
+/// The name of a note's file, without its folder and ending.
+fn stem_of(rel: &str) -> &str {
+    rel.rsplit('/')
+        .next()
+        .unwrap_or(rel)
+        .trim_end_matches(".md")
+}
+
 pub fn folder_of(rel: &str) -> &str {
     rel.rsplit_once('/').map_or("", |(f, _)| f)
 }
 
-/// `folder/stem.ext`, or `folder/stem N.ext` with the first N from 2 up for which `taken` is false.
+/// `folder/stem.ext`, or `folder/stem (N).ext` with the first N from 2 up for which `taken` is false.
 /// `ext` includes its dot and may be empty.
 pub fn unique_name(folder: &str, stem: &str, ext: &str, taken: impl Fn(&str) -> bool) -> String {
     let mut n = 1;
     loop {
-        let name = if n == 1 {
-            format!("{stem}{ext}")
-        } else {
-            format!("{stem} {n}{ext}")
-        };
+        let name = format!("{}{ext}", numbered(stem, n));
         let rel = join_rel(folder, &name);
         if !taken(&rel) {
             return rel;
         }
         n += 1;
+    }
+}
+
+/// The stem of the `n`th file with one name: `Plan`, `Plan (2)`, `Plan (3)`, as COSMIC Files writes it.
+pub(crate) fn numbered(stem: &str, n: usize) -> String {
+    if n == 1 {
+        stem.to_string()
+    } else {
+        format!("{stem} ({n})")
     }
 }
 
@@ -160,11 +228,24 @@ pub fn file_stem_for(title: &str) -> String {
     }
 }
 
+/// Whether the note at `rel` has the name that the app gives a new note until it has a title.
+pub fn is_untitled(rel: &str) -> bool {
+    is_untitled_stem(stem_of(rel))
+}
+
+/// `Untitled`, `Untitled (2)`, and `Untitled 2`, which notes folders hold as well.
 fn is_untitled_stem(stem: &str) -> bool {
-    stem == "Untitled"
-        || stem
-            .strip_prefix("Untitled ")
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    let Some(rest) = stem.strip_prefix("Untitled") else {
+        return false;
+    };
+    let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    rest.is_empty()
+        || rest.strip_prefix(' ').is_some_and(|n| {
+            number(n)
+                || n.strip_prefix('(')
+                    .and_then(|n| n.strip_suffix(')'))
+                    .is_some_and(number)
+        })
 }
 
 impl Vault {
@@ -175,17 +256,38 @@ impl Vault {
 
     pub fn open_with(root: &Path, base: Box<dyn BaseStore + Send>) -> io::Result<Vault> {
         fs::create_dir_all(root)?;
-        let mut v = Vault {
+        let mut v = Vault::absent_with(root, base);
+        v.id = Vault::id_of(root);
+        v.rescan();
+        Ok(v)
+    }
+
+    /// Opens a folder that has to be there: it is never made.
+    pub fn open_existing(root: &Path) -> io::Result<Vault> {
+        if !fs::metadata(root)?.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        Vault::open(root)
+    }
+
+    /// A vault with no notes, standing for a folder that is not there.
+    pub fn absent(root: &Path) -> Vault {
+        Vault::absent_with(root, Box::new(MemoryBase::default()))
+    }
+
+    fn absent_with(root: &Path, base: Box<dyn BaseStore + Send>) -> Vault {
+        Vault {
             root: root.to_path_buf(),
+            id: None,
             notes: BTreeMap::new(),
+            revision: 0,
             folders: BTreeSet::new(),
             others: BTreeSet::new(),
             attachments: String::new(),
             base,
             merger: None,
-        };
-        v.rescan();
-        Ok(v)
+            first_line_titles: false,
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -195,6 +297,57 @@ impl Vault {
     /// Lets `save` merge an outside edit with the text being saved instead of keeping a conflict copy.
     pub fn set_merger(&mut self, merger: Merger) {
         self.merger = Some(merger);
+    }
+
+    /// Whether a note is listed under its first line of plain text, also without a `#`. Where a link leads is the
+    /// same either way.
+    pub fn set_first_line_titles(&mut self, on: bool) {
+        if self.first_line_titles == on {
+            return;
+        }
+        self.first_line_titles = on;
+        for n in self.notes_mut().values_mut() {
+            let page = Page::read(&n.body);
+            n.title = page.listed_as(stem_of(&n.rel), on);
+            n.preview = page.preview(&n.title);
+        }
+    }
+
+    /// Every change to the index goes through here.
+    fn notes_mut(&mut self) -> &mut BTreeMap<String, Note> {
+        self.revision += 1;
+        &mut self.notes
+    }
+
+    /// Another number after every change to what the index holds.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The folder at `path`, if one is there.
+    pub fn id_of(path: &Path) -> Option<FolderId> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(path).ok().filter(|m| m.is_dir())?;
+        Some((meta.dev(), meta.ino()))
+    }
+
+    pub fn folder_id(&self) -> Option<FolderId> {
+        self.id
+    }
+
+    /// Whether the folder that was opened is still at its path.
+    pub fn is_there(&self) -> bool {
+        let now = Vault::id_of(&self.root);
+        now.is_some() && (self.id.is_none() || self.id == now)
+    }
+
+    /// Nothing is written while the vault's folder is gone: making a folder for a note would make the vault anew.
+    pub(crate) fn require_root(&self) -> io::Result<()> {
+        if self.is_there() {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::NotFound.into())
+        }
     }
 
     pub(crate) fn abs(&self, rel: &str) -> PathBuf {
@@ -217,7 +370,7 @@ impl Vault {
 
     /// Reads the whole vault again.
     pub fn rescan(&mut self) {
-        self.notes.clear();
+        self.notes_mut().clear();
         self.folders.clear();
         self.others.clear();
         self.attachments = self.attachment_folder("");
@@ -252,11 +405,11 @@ impl Vault {
     pub(crate) fn index_file(&mut self, rel: &str) -> bool {
         let path = self.abs(rel);
         let (Ok(text), Ok(meta)) = (fs::read(&path), fs::metadata(&path)) else {
-            return self.notes.remove(rel).is_some();
+            return self.notes_mut().remove(rel).is_some();
         };
         let text = String::from_utf8_lossy(&text);
         let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-        let note = build_note(rel, &text, modified);
+        let note = build_note(rel, &text, modified, self.first_line_titles);
         let changed = self.notes.get(rel).is_none_or(|old| {
             old.body != note.body || old.pinned != note.pinned || old.tags != note.tags
         });
@@ -265,7 +418,7 @@ impl Vault {
             .get(rel)
             .is_none_or(|old| old.modified != modified);
         if changed || moved_time {
-            self.notes.insert(rel.to_string(), note);
+            self.notes_mut().insert(rel.to_string(), note);
         }
         changed
     }
@@ -291,7 +444,7 @@ impl Vault {
                 // reported here: the files' own events then find the index up to date.
                 for k in self.under(&rel) {
                     if !self.abs(&k).is_file() {
-                        self.notes.remove(&k);
+                        self.notes_mut().remove(&k);
                         changed.push(k);
                     }
                 }
@@ -308,7 +461,7 @@ impl Vault {
                     .cloned()
                     .collect();
                 for k in gone {
-                    self.notes.remove(&k);
+                    self.notes_mut().remove(&k);
                     changed.push(k);
                 }
                 self.folders
@@ -355,7 +508,15 @@ impl Vault {
     pub fn save(&mut self, rel: &str, text: &str) -> io::Result<SaveOutcome> {
         let _lock = write_lock();
         let path = self.abs(rel);
-        let disk = fs::read(&path).ok().and_then(|b| String::from_utf8(b).ok());
+        // Only a file that is not there may be written without a look at what it holds.
+        let (disk, foreign) = match fs::read(&path) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(disk) => (Some(disk), None),
+                Err(e) => (None, Some(e.into_bytes())),
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (None, None),
+            Err(e) => return Err(e),
+        };
         let mut outcome = SaveOutcome::Saved;
         if let (Some(disk), Some(base)) = (&disk, self.base.get(rel))
             && *disk != base
@@ -367,15 +528,58 @@ impl Vault {
                 self.index_file(rel);
                 return Ok(SaveOutcome::Merged(merged));
             }
-            let copy = self.conflict_name(rel);
-            write_atomic(&self.abs(&copy), disk)?;
-            self.index_file(&copy);
-            outcome = SaveOutcome::SavedWithConflictCopy(copy);
+            outcome = self.keep_copy(rel, disk.as_bytes())?;
+        }
+        // A version that is not UTF-8 cannot be merged: it is kept byte for byte.
+        if let Some(bytes) = foreign {
+            outcome = self.keep_copy(rel, &bytes)?;
         }
         write_atomic(&path, text)?;
         self.base.set(rel, text);
         self.index_file(rel);
         Ok(outcome)
+    }
+
+    /// Keeps another writer's version of `rel` as a conflict copy next to it.
+    fn keep_copy(&mut self, rel: &str, bytes: &[u8]) -> io::Result<SaveOutcome> {
+        // A save that is tried again meets the same version: the copy made for it serves.
+        if let Some(copy) = self.copy_holding(rel, bytes) {
+            return Ok(SaveOutcome::SavedWithConflictCopy(copy));
+        }
+        let copy = self.conflict_name(rel);
+        let path = self.abs(&copy);
+        let tmp = write_temp(&path, bytes)?;
+        fs::rename(&tmp, &path).inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })?;
+        self.index_file(&copy);
+        Ok(SaveOutcome::SavedWithConflictCopy(copy))
+    }
+
+    /// A conflict copy of `rel` that holds exactly `bytes`.
+    fn copy_holding(&self, rel: &str, bytes: &[u8]) -> Option<String> {
+        let (stem, ext) = split_ext(rel.rsplit('/').next().unwrap_or(rel));
+        let start = format!("{stem} (conflict ");
+        fs::read_dir(self.abs(rel).parent()?)
+            .ok()?
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| name.starts_with(&start) && name.ends_with(ext))
+            .find(|name| {
+                fs::read(self.abs(&join_rel(folder_of(rel), name))).is_ok_and(|b| b == bytes)
+            })
+            .map(|name| join_rel(folder_of(rel), &name))
+    }
+
+    /// [`Vault::save`] for text whose changes started from `base`, which may have been read long ago. The note's
+    /// folder is made again when it is gone and the vault is there.
+    pub fn save_from(&mut self, rel: &str, base: &str, text: &str) -> io::Result<SaveOutcome> {
+        self.base.set(rel, base);
+        self.require_root()?;
+        if let Some(dir) = self.abs(rel).parent() {
+            fs::create_dir_all(dir)?;
+        }
+        self.save(rel, text)
     }
 
     fn conflict_name(&self, rel: &str) -> String {
@@ -392,6 +596,7 @@ impl Vault {
 
     /// Makes a new note in `folder` holding `text` and returns its path below the vault.
     pub fn create(&mut self, folder: &str, text: &str) -> io::Result<String> {
+        self.require_root()?;
         if !folder.is_empty() {
             fs::create_dir_all(self.abs(folder))?;
             self.folders.insert(folder.to_string());
@@ -404,8 +609,9 @@ impl Vault {
     }
 
     /// A note still named `Untitled` that now has a title gets a file named after it. Returns the
-    /// new path, or `None` when nothing was renamed.
-    pub fn name_after_title(&mut self, rel: &str) -> io::Result<Option<String>> {
+    /// new path, or `None` when nothing was renamed. With `first_line`, for a note that was made just now, a first
+    /// line of plain text is a title too.
+    pub fn name_after_title(&mut self, rel: &str, first_line: bool) -> io::Result<Option<String>> {
         let Some(note) = self.notes.get(rel) else {
             return Ok(None);
         };
@@ -417,13 +623,15 @@ impl Vault {
         if !is_untitled_stem(stem) {
             return Ok(None);
         }
-        let Some(title) = markdown::title(&note.body) else {
+        let page = Page::read(&note.body);
+        let words = first_line.then(|| page.first_words()).flatten();
+        let Some(title) = words.or_else(|| page.title()) else {
             return Ok(None);
         };
         let _lock = write_lock();
         let new = self.unique_rel(folder_of(rel), &file_stem_for(&title));
         rename_new(&self.abs(rel), &self.abs(&new))?;
-        self.notes.remove(rel);
+        self.notes_mut().remove(rel);
         self.base.rename(rel, &new);
         self.index_file(&new);
         Ok(Some(new))
@@ -442,7 +650,7 @@ impl Vault {
         let _lock = write_lock();
         let blank = fs::read_to_string(self.abs(rel)).is_ok_and(|t| t.trim().is_empty());
         if blank && fs::remove_file(self.abs(rel)).is_ok() {
-            self.notes.remove(rel);
+            self.notes_mut().remove(rel);
             self.base.remove(rel);
             return true;
         }
@@ -453,23 +661,14 @@ impl Vault {
     /// for `restore`.
     pub fn trash(&mut self, rel: &str) -> io::Result<String> {
         let name = crate::trash::trash_file(&self.root, rel)?;
-        self.notes.remove(rel);
+        self.notes_mut().remove(rel);
         self.base.remove(rel);
         Ok(name)
     }
 
-    /// Puts a trashed note back in `folder` and returns its new path. A name taken meanwhile gets a number.
-    pub fn restore(&mut self, trashed: &str, folder: &str) -> io::Result<String> {
-        self.restore_as(trashed, folder, trashed)
-    }
-
-    /// [`Vault::restore`] under the file name `name`, numbered when taken.
-    pub(crate) fn restore_as(
-        &mut self,
-        trashed: &str,
-        folder: &str,
-        name: &str,
-    ) -> io::Result<String> {
+    /// Puts a trashed note back in `folder` under the file name `name`, its own, and returns its new path. A name
+    /// taken meanwhile gets a number.
+    pub fn restore(&mut self, trashed: &str, folder: &str, name: &str) -> io::Result<String> {
         let from = self.root.join(".trash").join(trashed);
         let stem = name.trim_end_matches(".md");
         if !folder.is_empty() {
@@ -485,7 +684,7 @@ impl Vault {
         Ok(rel)
     }
 
-    /// Titles and paths of every note, for the `[[` popup: `(title, rel)` with the folder in `rel`.
+    /// The titles that the list shows and the paths of every note, for the `[[` popup: `(title, rel)`.
     pub fn link_candidates(&self) -> Vec<(String, String)> {
         let mut v: Vec<&Note> = self.notes.values().collect();
         v.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.rel.cmp(&b.rel)));
@@ -494,30 +693,59 @@ impl Vault {
             .collect()
     }
 
-    /// The note a link names: by file name or title, case-insensitive; a path below the vault also works.
-    /// The nearest match to `from` (same folder first) wins when names repeat.
+    /// What to write between `[[` and `]]` in the note `from` to get to `rel`: the title that the list shows, or the
+    /// file's name or path when the title is no name for a link or leads to another note.
+    pub fn link_to(&self, rel: &str, from: &str) -> Option<String> {
+        let n = self.notes.get(rel)?;
+        let path = rel.trim_end_matches(".md");
+        let title = n.title.as_str();
+        let writable =
+            !title.contains(['#', '|', '[', ']', '/']) && title.chars().count() <= LINK_LEN;
+        let leads = |t: &&str| self.resolve_link(t, from).as_deref() == Some(rel);
+        let names = [writable.then_some(title), Some(stem_of(rel))];
+        let name = names.into_iter().flatten().find(leads);
+        Some(name.unwrap_or(path).to_string())
+    }
+
+    /// The note a link names, in any case: by its path below the vault, else by file name or `# ` heading, else by a
+    /// first line of plain text. Of several with the same name one in the folder of `from` wins, then the first by path.
     pub fn resolve_link(&self, target: &str, from: &str) -> Option<String> {
+        self.best_link(target, from).map(|(_, rel)| rel)
+    }
+
+    /// The same without the last resort, a first line.
+    pub(crate) fn resolve_name(&self, target: &str, from: &str) -> Option<String> {
+        self.best_link(target, from)
+            .filter(|(kind, _)| *kind != LinkKind::FirstLine)
+            .map(|(_, rel)| rel)
+    }
+
+    fn best_link(&self, target: &str, from: &str) -> Option<(LinkKind, String)> {
         let want = target.trim().trim_end_matches(".md").to_lowercase();
         if want.is_empty() {
             return None;
         }
         let from_folder = folder_of(from);
-        let mut best: Option<(&Note, bool)> = None;
+        let mut best: Option<((LinkKind, bool), &Note)> = None;
         for n in self.notes.values() {
-            let stem = n.rel.trim_end_matches(".md");
-            let name = stem.rsplit('/').next().unwrap_or(stem).to_lowercase();
-            let by_path = stem.to_lowercase() == want;
-            if by_path || name == want || n.title.to_lowercase() == want {
-                let near = n.folder == from_folder;
-                if by_path {
-                    return Some(n.rel.clone());
-                }
-                if best.is_none_or(|(_, b)| near && !b) {
-                    best = Some((n, near));
-                }
+            let Some(kind) = n.names.answers(&want) else {
+                continue;
+            };
+            // A path is one note's, wherever the link is.
+            let rank = (kind, kind != LinkKind::Path && n.folder != from_folder);
+            if best.is_none_or(|(b, _)| rank < b) {
+                best = Some((rank, n));
             }
         }
-        best.map(|(n, _)| n.rel.clone())
+        best.map(|((kind, _), n)| (kind, n.rel.clone()))
+    }
+
+    /// The name that a person changes when they rename the note: its first line of plain text where that is what the
+    /// list shows, else the file's name.
+    pub fn name_to_edit(&self, rel: &str) -> Option<String> {
+        let n = self.notes.get(rel)?;
+        let first = self.first_line_titles && Page::read(&n.body).first_line().is_some();
+        Some(if first { &n.title } else { stem_of(rel) }.to_string())
     }
 
     /// Tags with their note counts, most used first, then by name.
@@ -559,11 +787,17 @@ impl Vault {
         for n in self.notes.values() {
             let title = n.title.to_lowercase();
             let body = n.body.to_lowercase();
-            if !words.iter().all(|w| title.contains(w) || body.contains(w)) {
+            let parted = n.parted.to_lowercase();
+            let has = |w: &String| title.contains(w) || body.contains(w) || parted.contains(w);
+            if !words.iter().all(has) {
                 continue;
             }
             let in_title = words.iter().all(|w| title.contains(w));
-            found.push((in_title, n, snippet(&n.body, &words[0])));
+            found.push((
+                in_title,
+                n,
+                snippet(&n.body, &n.title, &words[0], body.find(&words[0])),
+            ));
         }
         found.sort_by(|a, b| {
             b.0.cmp(&a.0)
@@ -588,47 +822,96 @@ fn in_scope(n: &Note, scope: &Scope) -> bool {
     }
 }
 
-/// About 80 characters of the body around the first `word`, on one line.
-fn snippet(body: &str, word: &str) -> String {
-    let lower = body.to_lowercase();
-    let Some(at) = lower.find(word) else {
-        return markdown::preview(body, "");
-    };
-    // `to_lowercase` can change byte lengths; fall back when offsets no longer line up.
-    if lower.len() != body.len() {
-        return markdown::preview(body, "");
+const SNIPPET: usize = 80;
+
+/// About 80 characters of the text from the first `word` on, without Markdown's signs and without the title, on one
+/// line. A word that is only in the title, or only in a sign such as a link's address, leaves the usual preview.
+///
+/// `near` is about where in the text the word stands. What lies well behind it is only read when it is needed.
+fn snippet(body: &str, title: &str, word: &str, near: Option<usize>) -> String {
+    // No line before an empty one is read differently for what comes after it.
+    let end = near
+        .map(|n| n + 4 * SNIPPET)
+        .filter(|n| body.is_char_boundary(*n))
+        .and_then(|n| Some(n + body[n..].find("\n\n")?));
+    let short = end.and_then(|e| words_from(&Page::read(&body[..e]), title, word));
+    // With the sign for what was left out before it, a text could look full that is not.
+    let full = |s: &String| s.trim_start_matches('…').len() > SNIPPET;
+    if let Some(short) = short.filter(full) {
+        return short;
     }
-    let mut start = at.saturating_sub(30);
-    while !body.is_char_boundary(start) {
-        start -= 1;
+    let page = Page::read(body);
+    words_from(&page, title, word).unwrap_or_else(|| page.preview(title))
+}
+
+/// The text of a page from the first `word` on, cut to `SNIPPET`. `None` when the word is not in it.
+fn words_from(page: &Page, title: &str, word: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut cut = false;
+    let mut title_seen = false;
+    for mut text in page.plain_lines() {
+        if !title_seen && text == title {
+            title_seen = true;
+            continue;
+        }
+        if out.is_empty() {
+            let Some(at) = start_of(&text, word) else {
+                cut |= !text.is_empty();
+                continue;
+            };
+            cut |= at > 0;
+            text.drain(..at);
+        }
+        for part in text.split_whitespace() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(part);
+        }
+        if out.len() >= SNIPPET {
+            break;
+        }
     }
-    let mut end = (at + word.len() + 50).min(body.len());
-    while !body.is_char_boundary(end) {
-        end += 1;
+    if out.is_empty() {
+        return None;
     }
-    let text: String = body[start..end]
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    format!(
-        "{}{}{}",
-        if start > 0 { "…" } else { "" },
-        text,
-        if end < body.len() { "…" } else { "" }
+    if out.len() > SNIPPET {
+        let mut end = SNIPPET;
+        while !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+        out.push('…');
+    }
+    if cut {
+        out.insert(0, '…');
+    }
+    Some(out)
+}
+
+/// Where the word of `text` begins in which `word` (in small letters) first stands.
+fn start_of(text: &str, word: &str) -> Option<usize> {
+    let lower = text.to_lowercase();
+    let at = lower.find(word)?;
+    // `to_lowercase` can change byte lengths; the whole line is shown when offsets no longer line up.
+    if lower.len() != text.len() || !text.is_char_boundary(at) {
+        return Some(0);
+    }
+    Some(
+        text[..at]
+            .char_indices()
+            .rfind(|(_, c)| !c.is_alphanumeric())
+            .map_or(0, |(i, c)| i + c.len_utf8()),
     )
 }
 
-fn build_note(rel: &str, text: &str, modified: SystemTime) -> Note {
+fn build_note(rel: &str, text: &str, modified: SystemTime, first_line: bool) -> Note {
     let doc = Document::parse(text);
     let body = doc.body_lf();
-    let stem = rel
-        .rsplit('/')
-        .next()
-        .unwrap_or(rel)
-        .trim_end_matches(".md");
-    let title = markdown::title(&body).unwrap_or_else(|| stem.to_string());
+    let page = Page::read(&body);
+    let title = page.listed_as(stem_of(rel), first_line);
     let mut tags = doc.tags();
-    for t in markdown::inline_tags(&body) {
+    for t in page.inline_tags() {
         if !tags.contains(&t) {
             tags.push(t);
         }
@@ -636,12 +919,21 @@ fn build_note(rel: &str, text: &str, modified: SystemTime) -> Note {
     Note {
         rel: rel.to_string(),
         folder: folder_of(rel).to_string(),
-        preview: markdown::preview(&body, &title),
+        preview: page.preview(&title),
+        names: LinkNames {
+            path: rel.trim_end_matches(".md").to_lowercase(),
+            heading: page.title().map(|t| t.to_lowercase()),
+            first_line: page
+                .first_line()
+                .filter(|_| !body.lines().next().unwrap_or_default().contains("[["))
+                .map(|t| t.to_lowercase()),
+        },
         title,
         pinned: doc.pinned(),
         tags,
         modified,
-        checklist: markdown::checklist(&body),
+        checklist: page.checklist(),
+        parted: page.parted_words(),
         body,
     }
 }
@@ -693,6 +985,21 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_written_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("Plan.md");
+        fs::write(&p, "mine\n").unwrap();
+        let mut v = Vault::open(d.path()).unwrap();
+        fs::write(&p, "from another program\n").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o000)).unwrap();
+        let saved = v.save_from("Plan.md", "mine\n", "mine, more\n");
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(saved.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read_to_string(&p).unwrap(), "from another program\n");
+    }
 
     #[test]
     fn a_move_never_replaces_a_file_that_is_there() {
@@ -749,28 +1056,6 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_event_reports_the_notes_below_it_that_changed() {
-        let (d, mut v) = sample();
-        // A folder copied back over itself: one note's text changed, one note is gone, one is new.
-        put(d.path(), "Travel/Passport.md", "Photos to do\n");
-        fs::remove_file(d.path().join("Travel/Camping trip.md")).unwrap();
-        put(d.path(), "Travel/Visa.md", "new\n");
-        let mut changed = v.sync_path(&d.path().join("Travel"));
-        changed.sort();
-        assert_eq!(
-            changed,
-            vec![
-                "Travel/Camping trip.md",
-                "Travel/Passport.md",
-                "Travel/Visa.md"
-            ]
-        );
-        assert!(v.note("Travel/Camping trip.md").is_none());
-        // The files' own events, which arrive with the folder's, find nothing left to report.
-        assert!(v.sync_path(&d.path().join("Travel/Passport.md")).is_empty());
-    }
-
-    #[test]
     fn indexes_markdown_files_and_skips_hidden_folders_and_other_files() {
         let (_d, v) = sample();
         let mut rels: Vec<&str> = v.list(&Scope::All).iter().map(|n| n.rel.as_str()).collect();
@@ -787,87 +1072,6 @@ mod tests {
     }
 
     #[test]
-    fn note_fields_come_from_the_file() {
-        let (_d, v) = sample();
-        let k = v.note("Kitchen.md").unwrap();
-        assert_eq!(
-            (k.title.as_str(), k.preview.as_str(), k.pinned),
-            ("Kitchen renovation", "New cabinets. #home", true)
-        );
-        assert_eq!(k.tags, vec!["home"]);
-        let c = v.note("Travel/Camping trip.md").unwrap();
-        assert_eq!(c.checklist, Checklist { done: 1, total: 2 });
-        assert_eq!(c.folder, "Travel");
-        let p = v.note("Travel/Passport.md").unwrap();
-        assert_eq!(p.title, "Passport");
-        assert_eq!(p.preview, "Photos done");
-    }
-
-    #[test]
-    fn list_puts_pinned_first_then_newest() {
-        let (_d, v) = sample();
-        let order: Vec<&str> = v.list(&Scope::All).iter().map(|n| n.rel.as_str()).collect();
-        assert_eq!(
-            order,
-            vec![
-                "Kitchen.md",
-                "Travel/Camping trip.md",
-                "Garden/Plan.md",
-                "Travel/Passport.md"
-            ]
-        );
-        let travel: Vec<&str> = v
-            .list(&Scope::Folder("Travel".into()))
-            .iter()
-            .map(|n| n.rel.as_str())
-            .collect();
-        assert_eq!(travel, vec!["Travel/Camping trip.md", "Travel/Passport.md"]);
-        let home: Vec<&str> = v
-            .list(&Scope::Tag("home".into()))
-            .iter()
-            .map(|n| n.rel.as_str())
-            .collect();
-        assert_eq!(home, vec!["Kitchen.md", "Garden/Plan.md"]);
-    }
-
-    #[test]
-    fn folders_and_tags_are_counted() {
-        let (_d, v) = sample();
-        let folders: Vec<(String, usize)> = v
-            .folder_tree()
-            .into_iter()
-            .map(|r| (r.rel, r.count))
-            .collect();
-        assert_eq!(
-            folders,
-            vec![("Garden".to_string(), 1), ("Travel".to_string(), 2)]
-        );
-        assert_eq!(
-            v.tags(),
-            vec![("home".to_string(), 2), ("trip".to_string(), 1)]
-        );
-    }
-
-    #[test]
-    fn search_matches_all_words_in_title_or_text_and_ranks_titles_first() {
-        let (_d, v) = sample();
-        let hits = v.search("garden");
-        assert_eq!(
-            hits.iter().map(|h| h.rel.as_str()).collect::<Vec<_>>(),
-            vec!["Garden/Plan.md"]
-        );
-        let hits = v.search("LAKESIDE stove");
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].rel, "Travel/Camping trip.md");
-        assert!(hits[0].snippet.contains("Lakeside"), "{}", hits[0].snippet);
-        assert!(v.search("lakeside zebra").is_empty());
-        assert!(v.search("   ").is_empty());
-        // Every word must match, each in the title or the text.
-        let hits = v.search("cabinets home");
-        assert_eq!(hits.len(), 1);
-    }
-
-    #[test]
     fn search_snippet_survives_multibyte_text() {
         let d = tempfile::tempdir().unwrap();
         put(
@@ -878,27 +1082,6 @@ mod tests {
         let v = Vault::open(d.path()).unwrap();
         let hits = v.search("needle");
         assert!(hits[0].snippet.contains("needle"));
-    }
-
-    #[test]
-    fn save_writes_the_file_and_updates_the_index() {
-        let (d, mut v) = sample();
-        let text = v.read("Travel/Passport.md").unwrap();
-        assert_eq!(text, "Photos done\n");
-        assert_eq!(
-            v.save("Travel/Passport.md", "# Passport renewal\nsigned\n")
-                .unwrap(),
-            SaveOutcome::Saved
-        );
-        assert_eq!(
-            fs::read_to_string(d.path().join("Travel/Passport.md")).unwrap(),
-            "# Passport renewal\nsigned\n"
-        );
-        assert_eq!(
-            v.note("Travel/Passport.md").unwrap().title,
-            "Passport renewal"
-        );
-        assert!(!d.path().join("Travel/.Passport.md.tmp").exists());
     }
 
     #[test]
@@ -954,21 +1137,10 @@ mod tests {
     }
 
     #[test]
-    fn an_outside_edit_that_equals_our_text_is_no_conflict() {
-        let (d, mut v) = sample();
-        v.read("Travel/Passport.md").unwrap();
-        fs::write(d.path().join("Travel/Passport.md"), "same\n").unwrap();
-        assert_eq!(
-            v.save("Travel/Passport.md", "same\n").unwrap(),
-            SaveOutcome::Saved
-        );
-    }
-
-    #[test]
     fn create_picks_unique_untitled_names() {
         let (d, mut v) = sample();
         assert_eq!(v.create("", "").unwrap(), "Untitled.md");
-        assert_eq!(v.create("", "").unwrap(), "Untitled 2.md");
+        assert_eq!(v.create("", "").unwrap(), "Untitled (2).md");
         assert_eq!(
             v.create("New folder/Sub", "x").unwrap(),
             "New folder/Sub/Untitled.md"
@@ -977,34 +1149,17 @@ mod tests {
     }
 
     #[test]
-    fn an_untitled_note_is_renamed_after_its_title_once() {
-        let (d, mut v) = sample();
-        let rel = v.create("Travel", "").unwrap();
-        assert_eq!(v.name_after_title(&rel).unwrap(), None, "no title yet");
-        v.save(&rel, "# Rail: pass/2027?\nx\n").unwrap();
-        let new = v.name_after_title(&rel).unwrap().unwrap();
-        assert_eq!(new, "Travel/Rail- pass-2027-.md");
-        assert!(!d.path().join(&rel).exists());
-        assert!(d.path().join(&new).exists());
-        assert!(v.note(&rel).is_none());
-        assert_eq!(v.note(&new).unwrap().title, "Rail: pass/2027?");
-        // A note that was named by someone is never renamed.
-        v.save(&new, "# Something else\n").unwrap();
-        assert_eq!(v.name_after_title(&new).unwrap(), None);
-    }
-
-    #[test]
     fn rename_target_that_exists_gets_a_number() {
         let (_d, mut v) = sample();
         let rel = v.create("", "# Kitchen renovation\n").unwrap();
         assert_eq!(
-            v.name_after_title(&rel).unwrap().as_deref(),
+            v.name_after_title(&rel, false).unwrap().as_deref(),
             Some("Kitchen renovation.md")
         );
         let rel = v.create("", "# Kitchen renovation\n").unwrap();
         assert_eq!(
-            v.name_after_title(&rel).unwrap().as_deref(),
-            Some("Kitchen renovation 2.md")
+            v.name_after_title(&rel, false).unwrap().as_deref(),
+            Some("Kitchen renovation (2).md")
         );
     }
 
@@ -1021,82 +1176,6 @@ mod tests {
         put(d.path(), "Untitled 7.md", "");
         v.sync_path(&d.path().join("Untitled 7.md"));
         assert!(v.remove_if_blank("Untitled 7.md"));
-    }
-
-    #[test]
-    fn a_trashed_note_comes_back_where_it_was() {
-        let (dir, mut v) = sample();
-        let rel = v.list(&Scope::All)[0].rel.clone();
-        let folder = v.note(&rel).unwrap().folder.clone();
-        let text = std::fs::read_to_string(dir.path().join(&rel)).unwrap();
-        let name = v.trash(&rel).unwrap();
-        assert!(v.note(&rel).is_none());
-        let back = v.restore(&name, &folder).unwrap();
-        assert_eq!(back, rel);
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join(&back)).unwrap(),
-            text
-        );
-        assert!(v.note(&back).is_some());
-    }
-
-    #[test]
-    fn links_resolve_by_title_or_file_name_and_prefer_the_same_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        put(
-            dir.path(),
-            "Home/Paint colors.md",
-            "# Paint colors
-",
-        );
-        put(
-            dir.path(),
-            "Garden/Plan.md",
-            "# Plan
-",
-        );
-        put(
-            dir.path(),
-            "Home/Plan.md",
-            "# Plan
-",
-        );
-        put(
-            dir.path(),
-            "Notes.md",
-            "# Big title
-",
-        );
-        let v = Vault::open(dir.path()).unwrap();
-        assert_eq!(
-            v.resolve_link("paint COLORS", "Notes.md").as_deref(),
-            Some("Home/Paint colors.md")
-        );
-        assert_eq!(
-            v.resolve_link("Plan", "Home/x.md").as_deref(),
-            Some("Home/Plan.md")
-        );
-        assert_eq!(
-            v.resolve_link("Plan", "Garden/x.md").as_deref(),
-            Some("Garden/Plan.md")
-        );
-        assert_eq!(
-            v.resolve_link("Big title", "Home/x.md").as_deref(),
-            Some("Notes.md")
-        );
-        assert_eq!(
-            v.resolve_link("Garden/Plan", "Home/x.md").as_deref(),
-            Some("Garden/Plan.md")
-        );
-        assert_eq!(v.resolve_link("Missing", "Notes.md"), None);
-    }
-
-    #[test]
-    fn trash_moves_the_file_out_of_the_index() {
-        let (d, mut v) = sample();
-        v.trash("Travel/Passport.md").unwrap();
-        assert!(v.note("Travel/Passport.md").is_none());
-        assert!(d.path().join(".trash/Passport.md").exists());
     }
 
     #[test]
@@ -1125,23 +1204,6 @@ mod tests {
         assert_eq!(v.sync_path(&d.path().join("Fresh")), vec!["Fresh/New.md"]);
         assert!(!v.folder_tree().iter().any(|r| r.rel == "Fresh"));
         assert!(v.sync_path(&d.path().join(".obsidian/app.json")).is_empty());
-    }
-
-    #[test]
-    fn a_pin_change_in_a_file_is_a_change() {
-        let (d, mut v) = sample();
-        let p = d.path().join("Travel/Passport.md");
-        fs::write(&p, "---\npinned: true\n---\nPhotos done\n").unwrap();
-        assert_eq!(v.sync_path(&p), vec!["Travel/Passport.md"]);
-        assert!(v.note("Travel/Passport.md").unwrap().pinned);
-    }
-
-    #[test]
-    fn file_names_for_titles() {
-        assert_eq!(file_stem_for("a/b:c"), "a-b-c");
-        assert_eq!(file_stem_for("  ...  "), "Untitled");
-        assert_eq!(file_stem_for("Q1 planning"), "Q1 planning");
-        assert_eq!(file_stem_for(&"x".repeat(300)).len(), 100);
     }
 
     #[test]

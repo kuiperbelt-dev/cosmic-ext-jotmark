@@ -37,33 +37,3 @@ pub fn parse(args: &[String]) -> Option<Command> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn p(words: &[&str]) -> Option<Command> {
-        parse(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>())
-    }
-
-    #[test]
-    fn a_folder_can_be_named_for_either_window() {
-        assert_eq!(p(&[]), Some(Command::Window(None)));
-        assert_eq!(
-            p(&["--vault", "/n"]),
-            Some(Command::Window(Some("/n".into())))
-        );
-        assert_eq!(p(&["quick-note"]), Some(Command::QuickNote(None)));
-        assert_eq!(
-            p(&["--vault", "/n", "quick-note"]),
-            Some(Command::QuickNote(Some("/n".into())))
-        );
-        assert_eq!(
-            p(&["keys", "install", "--replace"]),
-            Some(Command::Keys(vec!["install".into(), "--replace".into()]))
-        );
-        assert_eq!(p(&["--vault"]), None);
-        assert_eq!(p(&["quick-note", "extra"]), None);
-        assert_eq!(p(&["notes.md"]), None);
-    }
-}

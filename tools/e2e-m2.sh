@@ -24,17 +24,23 @@ check "viewing changed nothing on disk" test "$(sha256sum "$K" | cut -d' ' -f1)"
 shot "${E2E_RICH0:-$OUTD/rich.png}"
 
 # Click a checkbox in the rich view: that line flips on disk and nothing else changes
-click 567 563
+click $(by_editor "567 563" "574 600")
 sleep 2.5
 check "the click flipped the checkbox on disk" grep -q '^- \[x\] Pick a counter sample' "$K"
 check "the other boxes are as they were" grep -q '^- \[ \] Ask about the delivery window' "$K"
 # Click a [[link]]: that note opens (72 bytes) and the view stays the rich view
-click 715 236
+click $(by_editor "715 236" "740 285")
 sleep 1
+# The new editor opens it from the bubble below it.
+if [ "${NEW_EDITOR:-1}" = 1 ]; then
+    shot "$OUTD/bubble.png"
+    click ${BUBBLE:-740 320}
+    sleep 1
+fi
 check "the link opened the other note" wait_for "$WORK/app.log" "note opened, $(stat -c %s "$VAULT/Home/Contractor quotes.md") bytes" 5
 C="$VAULT/Home/Contractor quotes.md"
 cbefore=$(sha256sum "$C" | cut -d' ' -f1)
-typed "zzz"
+[ "${NEW_EDITOR:-1}" = 1 ] || typed "zzz"
 sleep 2.5
 check "typing in the rich view changed no file" test "$(sha256sum "$C" | cut -d' ' -f1)" = "$cbefore"
 # Click Delete in the toolbar, then the Undo button of the toast
@@ -75,7 +81,8 @@ check "redo put it back" grep -q '\[\[Packing' "$VAULT/Linky.md"
 chord2 m
 sleep 0.5
 shot "${E2E_RICH:-$OUTD/rich-after-edit.png}"
-# Keys in the list: the editor is not shown, so Up/Down/Delete reach the list
+# Keys in the list: the editor is not shown, so Up/Down/Delete reach the list. The new one lets go of them on Escape.
+[ "${NEW_EDITOR:-1}" = 1 ] && keys Escape
 keys Up
 sleep 0.5
 shot "$OUTD/list-up.png"
@@ -92,7 +99,7 @@ vdesk choose "$WORK/vault2"
 chord ctrl comma
 sleep 1
 shot "$OUTD/settings.png"
-click 730 221
+click 989 186
 check "the chooser's folder became the vault" wait_for "$WORK/app.log" "vault switched, 1 notes" 15
 sleep 1
 shot "$OUTD/vault-switched.png"

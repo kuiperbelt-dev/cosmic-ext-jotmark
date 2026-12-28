@@ -16,6 +16,7 @@ pub mod keep;
 pub mod links;
 pub mod markdown;
 pub mod quick;
+pub mod reading;
 pub mod rename;
 pub mod trash;
 pub mod vault;
@@ -23,14 +24,15 @@ pub mod watch;
 
 pub use attach::Attachment;
 pub use base::{BaseStore, MemoryBase};
-pub use blocks::{Align, Block, Inline};
+pub use blocks::{Align, Block};
 pub use folders::{DeletedFolder, FolderError, FolderRow};
 pub use frontmatter::Document;
 pub use group::{Group, group_of};
 pub use markdown::{Checklist, Span, SpanKind};
+pub use reading::{Inline, Link, Style};
 pub use rename::{LinkEdit, Rename};
 pub use trash::Trashed;
 pub use vault::{
     Hit, Merger, Note, SaveOutcome, Scope, Vault, conflict_rel, file_stem_for, folder_of,
-    join_rel as vault_join, split_ext, unique_name, write_lock,
+    is_untitled, join_rel as vault_join, split_ext, unique_name, write_lock,
 };

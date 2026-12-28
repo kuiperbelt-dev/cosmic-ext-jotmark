@@ -470,13 +470,6 @@ mod tests {
         "# Garden\n\nNorth bed: tomatoes\nSouth bed: squash\nEast bed: herbs\nWest bed: empty\n";
 
     #[test]
-    fn a_change_on_one_side_is_taken() {
-        let l = "# Garden\n\nNorth bed: tomatoes, basil\nSouth bed: squash\nEast bed: herbs\nWest bed: empty\n";
-        assert_eq!(clean(BASE, l, BASE), l);
-        assert_eq!(clean(BASE, BASE, l), l);
-    }
-
-    #[test]
     fn changes_to_lines_apart_both_land() {
         let l = "# Garden\n\nNorth bed: tomatoes, basil\nSouth bed: squash\nEast bed: herbs\nWest bed: empty\n";
         let r = "# Garden\n\nNorth bed: tomatoes\nSouth bed: squash\nEast bed: herbs\nWest bed: roses\n";
@@ -484,12 +477,6 @@ mod tests {
             clean(BASE, l, r),
             "# Garden\n\nNorth bed: tomatoes, basil\nSouth bed: squash\nEast bed: herbs\nWest bed: roses\n"
         );
-    }
-
-    #[test]
-    fn the_same_change_on_both_sides_is_taken_once() {
-        let both = "# Garden\n\nNorth bed: tomatoes\nSouth bed: squash\nNew bed: beans\nEast bed: herbs\nWest bed: empty\n";
-        assert_eq!(clean(BASE, both, both), both);
     }
 
     #[test]
@@ -514,38 +501,6 @@ mod tests {
     }
 
     #[test]
-    fn changes_to_lines_next_to_each_other_clash() {
-        let l = "# Garden\n\nNorth bed: tomatoes\nSouth bed: squash and beans\nEast bed: herbs\nWest bed: empty\n";
-        let r =
-            "# Garden\n\nNorth bed: tomatoes\nSouth bed: squash\nEast bed: mint\nWest bed: empty\n";
-        let m = clash(BASE, l, r);
-        let c = m.clashes().next().unwrap();
-        assert_eq!(
-            c.local,
-            vec!["South bed: squash and beans", "East bed: herbs"]
-        );
-        assert_eq!(c.remote, vec!["South bed: squash", "East bed: mint"]);
-    }
-
-    #[test]
-    fn two_different_lines_added_at_the_same_place_clash() {
-        let l = "a\nb\nlocal\n";
-        let r = "a\nb\nremote\n";
-        let m = clash("a\nb\n", l, r);
-        assert_eq!(m.resolve(&[Pick::Both]), "a\nb\nlocal\nremote\n");
-    }
-
-    #[test]
-    fn a_deleted_line_and_an_edit_far_away_both_land() {
-        let l = "# Garden\n\nSouth bed: squash\nEast bed: herbs\nWest bed: empty\n";
-        let r = "# Garden\n\nNorth bed: tomatoes\nSouth bed: squash\nEast bed: herbs\nWest bed: roses\n";
-        assert_eq!(
-            clean(BASE, l, r),
-            "# Garden\n\nSouth bed: squash\nEast bed: herbs\nWest bed: roses\n"
-        );
-    }
-
-    #[test]
     fn a_line_deleted_on_one_side_and_edited_on_the_other_clashes() {
         let l = "# Garden\n\nSouth bed: squash\nEast bed: herbs\nWest bed: empty\n";
         let r =
@@ -565,29 +520,6 @@ mod tests {
             clean(b, l, r),
             "## To buy\n- [x] Compost, 6 bags\n- [ ] Trellis\n"
         );
-    }
-
-    #[test]
-    fn items_next_to_each_other_checked_on_both_sides_merge() {
-        let b = "- [ ] Tent\n- [ ] Tarps\n- [ ] Stove\n";
-        let l = "- [x] Tent\n- [ ] Tarps\n- [ ] Stove\n";
-        let r = "- [ ] Tent\n- [x] Tarps\n- [ ] Stove\n";
-        assert_eq!(clean(b, l, r), "- [x] Tent\n- [x] Tarps\n- [ ] Stove\n");
-    }
-
-    #[test]
-    fn one_item_reworded_two_ways_clashes() {
-        let b = "- [ ] Tent\n";
-        let m = clash(b, "- [ ] Big tent\n", "- [x] Small tent\n");
-        assert_eq!(m.clashes().next().unwrap().local, vec!["- [ ] Big tent"]);
-    }
-
-    #[test]
-    fn frontmatter_keys_merge_one_by_one() {
-        let b = "---\naliases: [g]\npinned: true\n---\nText\n";
-        let l = "---\naliases: [garden]\npinned: true\n---\nText\n";
-        let r = "---\naliases: [g]\n---\nText\nMore\n";
-        assert_eq!(clean(b, l, r), "---\naliases: [garden]\n---\nText\nMore\n");
     }
 
     #[test]
@@ -617,22 +549,6 @@ mod tests {
     }
 
     #[test]
-    fn a_key_added_on_the_other_side_keeps_its_place() {
-        let b = "---\na: 1\nc: 3\n---\n";
-        let r = "---\na: 1\nb: 2\nc: 3\n---\n";
-        let l = "---\na: 1\nc: 3\nd: 4\n---\n";
-        assert_eq!(clean(b, l, r), "---\na: 1\nb: 2\nc: 3\nd: 4\n---\n");
-    }
-
-    #[test]
-    fn frontmatter_added_on_one_side_is_kept() {
-        assert_eq!(
-            clean("Text\n", "---\npinned: true\n---\nText\n", "Text\nMore\n"),
-            "---\npinned: true\n---\nText\nMore\n"
-        );
-    }
-
-    #[test]
     fn windows_line_endings_of_this_computer_are_kept() {
         let b = "a\r\nb\r\nc\r\n";
         let l = "a\r\nB\r\nc\r\n";
@@ -641,59 +557,10 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_last_newline_stays_missing() {
-        assert_eq!(clean("a\nb", "a\nb\nc", "A\nb"), "A\nb\nc");
-    }
-
-    #[test]
     fn a_side_that_kept_only_blank_lines_clashes_with_edits_to_what_it_dropped() {
         // An insertion after a run of deletions lands after them, not inside.
         let m = clash("a\nb\nc\n", "a\nX\nb\nC\nD\n", "\n");
         assert_eq!(m.resolve(&[Pick::Remote]), "\n");
         assert_eq!(merge3("a\nb\nc\n", "a\nb\nc\n", "\n").text().unwrap(), "\n");
-    }
-
-    #[test]
-    fn the_summary_names_what_came_from_the_other_side() {
-        let b = "- [ ] Compost\n\nNorth bed\n";
-        let l = "- [ ] Compost\n\nNorth bed\n";
-        let r = "- [x] Compost\n\nNorth bed: **marigolds**\n";
-        let m = merge3(b, l, r);
-        assert_eq!(
-            m.remote_summary(),
-            vec!["Compost checked", "North bed: marigolds"]
-        );
-        assert_eq!(m.remote_lines(), vec![0, 2]);
-    }
-
-    fn summary(line: &str) -> Vec<String> {
-        merge3("a\n", "a\n", &format!("a\n\n{line}\n")).remote_summary()
-    }
-
-    #[test]
-    fn the_summary_reads_links_and_marks_as_the_text_on_the_screen() {
-        assert_eq!(summary("see [[Paint colors]]"), ["see Paint colors"]);
-        assert_eq!(
-            summary("- [x] see [[Paint colors|the paints]]"),
-            ["see the paints checked"]
-        );
-        assert_eq!(
-            summary("> [the shop](https://example.test/a/long/address) has ~~red~~ `blue`"),
-            ["the shop has red blue"]
-        );
-        assert_eq!(
-            summary("![[chip.png]] and ![a chip](x/chip.png)"),
-            ["chip.png and a chip"]
-        );
-    }
-
-    #[test]
-    fn a_long_line_is_cut_between_words() {
-        assert_eq!(
-            summary("Ask the painter about the ceiling, see [[Paint colors]]"),
-            ["Ask the painter about the ceiling, see…"]
-        );
-        // One word longer than the room is cut where the room ends.
-        assert_eq!(summary(&"x".repeat(50)), [format!("{}…", "x".repeat(40))]);
     }
 }

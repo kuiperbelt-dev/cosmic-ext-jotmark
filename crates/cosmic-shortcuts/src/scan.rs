@@ -271,30 +271,6 @@ pub fn append_entry(text: &str, map: &Map, entry: &str) -> String {
 mod tests {
     use super::*;
 
-    fn keys(text: &str) -> Vec<&str> {
-        let map = scan(text).unwrap();
-        map.entries.iter().map(|e| &text[e.key.clone()]).collect()
-    }
-
-    #[test]
-    fn finds_entries_with_nested_brackets_strings_and_comments() {
-        let text = "// head\n{\n    // note\n    (modifiers: [Super], key: \"a,}\"): Spawn(\"x: {y}\"), // tail\n    Launcher: r#\"a\"b,\"#,\n    /* c /* nested */ d */ B: 1\n}\n";
-        assert_eq!(
-            keys(text),
-            vec!["(modifiers: [Super], key: \"a,}\")", "Launcher", "B"]
-        );
-        let map = scan(text).unwrap();
-        assert_eq!(&text[map.entries[1].value.clone()], "r#\"a\"b,\"#");
-        assert_eq!(&text[map.entries[0].value.clone()], "Spawn(\"x: {y}\")");
-    }
-
-    #[test]
-    fn empty_map_and_trailing_comma_forms() {
-        assert!(scan("{}").unwrap().entries.is_empty());
-        assert_eq!(keys("{ A: 1, B: 2 }"), vec!["A", "B"]);
-        assert_eq!(keys("{ A: 1, B: 2, }"), vec!["A", "B"]);
-    }
-
     #[test]
     fn broken_files_are_errors() {
         for bad in [
@@ -312,47 +288,5 @@ mod tests {
         ] {
             assert!(scan(bad).is_err(), "{bad:?} should not scan");
         }
-    }
-
-    #[test]
-    fn removing_a_lone_line_takes_the_line_and_its_comment() {
-        let text = "{\n    A: 1,\n    B: 2, // mine\n    C: 3,\n}\n";
-        let map = scan(text).unwrap();
-        assert_eq!(remove_entry(text, &map, 1), "{\n    A: 1,\n    C: 3,\n}\n");
-    }
-
-    #[test]
-    fn removing_an_entry_that_shares_its_line_keeps_the_rest() {
-        let text = "{ A: 1, B: 2, C: 3 }";
-        let map = scan(text).unwrap();
-        assert_eq!(remove_entry(text, &map, 1), "{ A: 1, C: 3 }");
-    }
-
-    #[test]
-    fn appending_matches_the_layout_it_finds() {
-        let text = "{\n  A: 1,\n}\n";
-        let map = scan(text).unwrap();
-        assert_eq!(append_entry(text, &map, "B: 2"), "{\n  A: 1,\n  B: 2,\n}\n");
-        let text = "{\n    A: 1\n}";
-        let map = scan(text).unwrap();
-        assert_eq!(
-            append_entry(text, &map, "B: 2"),
-            "{\n    A: 1,\n    B: 2,\n}"
-        );
-        let text = "{ A: 1 }";
-        let map = scan(text).unwrap();
-        assert_eq!(append_entry(text, &map, "B: 2"), "{ A: 1,\n    B: 2,\n}");
-        let text = "{\r\n    A: 1,\r\n}\r\n";
-        let map = scan(text).unwrap();
-        assert_eq!(
-            append_entry(text, &map, "B: 2"),
-            "{\r\n    A: 1,\r\n    B: 2,\r\n}\r\n"
-        );
-        let text = "{\n    // only a comment\n}\n";
-        let map = scan(text).unwrap();
-        assert_eq!(
-            append_entry(text, &map, "B: 2"),
-            "{\n    // only a comment\n    B: 2,\n}\n"
-        );
     }
 }

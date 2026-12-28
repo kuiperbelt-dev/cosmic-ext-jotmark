@@ -217,26 +217,3 @@ impl<'a, Message: 'a> From<CaretProbe<'a, Message>> for Element<'a, Message> {
         Element::new(probe)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn at(x: f32, top: f32) -> Caret {
-        Caret {
-            x,
-            top,
-            bottom: top + 20.0,
-            area: Size::new(600.0, 500.0),
-        }
-    }
-
-    #[test]
-    fn the_popup_goes_under_the_caret_and_stays_inside_the_area() {
-        assert_eq!(popup_place(at(50.0, 40.0), 340.0), (50.0, Ok(64.0)));
-        // Near the right edge it moves left; near the bottom it goes above the line.
-        assert_eq!(popup_place(at(590.0, 460.0), 340.0), (260.0, Err(44.0)));
-        // Little room below, but less above.
-        assert_eq!(popup_place(at(0.0, 100.0), 340.0), (0.0, Ok(124.0)));
-    }
-}

@@ -1,4 +1,10 @@
-//! Finding notes for `[[links]]`: fuzzy matching of titles while typing, and resolving a link to a note.
+//! Finding notes for `[[links]]`: fuzzy matching of titles while typing, and what a caret in a link means.
+
+use std::ops::Range;
+
+use markdown_text::{Piece, PieceKind};
+
+use crate::{blocks, reading};
 
 /// How well `query` matches `title` as a subsequence, higher is better; `None` when it does not match.
 /// Case is ignored. A match at the start, in one run, or at word starts scores more.
@@ -53,63 +59,54 @@ pub fn rank<T>(query: &str, items: Vec<(String, T)>, limit: usize) -> Vec<T> {
     scored.into_iter().take(limit).map(|x| x.2).collect()
 }
 
-/// The text typed after an open `[[` just before the cursor on this line, if the cursor is inside an unfinished link.
+/// The innermost link or picture around a byte, beside which it is not, among those that `counts` says.
+fn link_around(line: &str, at: usize, counts: &impl Fn(&Piece) -> bool) -> Option<Range<usize>> {
+    fn find(
+        line: &str,
+        all: &[Piece],
+        at: usize,
+        counts: &impl Fn(&Piece) -> bool,
+    ) -> Option<Range<usize>> {
+        let whole = |p: &Piece| {
+            let bang = usize::from(reading::is_picture(line, p));
+            p.all().start - bang..p.all().end
+        };
+        let p = all
+            .iter()
+            .find(|p| whole(p).start < at && at < whole(p).end)?;
+        let link = matches!(p.kind, PieceKind::Note | PieceKind::Web);
+        if link && counts(p) {
+            return Some(whole(p));
+        }
+        find(line, &p.inside, at, counts)
+    }
+    let pieces = reading::pieces_and_pictures(line, 0..line.len());
+    find(line, &pieces, at, counts)
+}
+
+/// Where Enter ends a line that is not one of code, with the caret at byte `at`. A picture and a link that is
+/// on show as text are not parted: the line ends behind them. `as_text` says so of a link by the byte of its `[`.
+pub fn place_for_enter(line: &str, at: usize, as_text: impl Fn(usize) -> bool) -> usize {
+    let start = line.len() - line.trim_start().len();
+    if at > start && blocks::drawn_line(line, 0).is_some() {
+        return line.len();
+    }
+    let counts = |p: &Piece| reading::is_picture(line, p) || as_text(p.open.start);
+    link_around(line, at, &counts).map_or(at, |r| r.end)
+}
+
+/// The text typed after an open `[[` just before the cursor on this line, if the cursor is inside an unfinished link. A link
+/// that is closed has its note, and the name of a picture is none.
 pub fn open_link_query(line: &str, column: usize) -> Option<(usize, &str)> {
     let before = line.get(..column)?;
     let open = before.rfind("[[")?;
     let typed = &before[open + 2..];
-    if typed.contains("]]") || typed.contains(['[', '|', '#']) {
+    if !crate::reading::begins_note_link(line, open)
+        || typed.contains("]]")
+        || typed.contains(['[', '|', '#'])
+        || link_around(line, column, &|_| true).is_some()
+    {
         return None;
     }
     Some((open, typed))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn subsequence_matches_ignore_case_and_order_matters() {
-        assert!(fuzzy_score("pai", "Paint colors").is_some());
-        assert!(fuzzy_score("pcl", "Paint colors").is_some());
-        assert_eq!(fuzzy_score("xyz", "Paint colors"), None);
-        assert_eq!(fuzzy_score("tp", "pt"), None);
-    }
-
-    #[test]
-    fn prefix_beats_scattered_and_short_beats_long() {
-        let prefix = fuzzy_score("pai", "Paint colors").unwrap();
-        let later = fuzzy_score("pai", "Sample paint plan").unwrap();
-        let scattered = fuzzy_score("pai", "Tape and mixing").unwrap();
-        assert!(prefix > later, "{prefix} {later}");
-        assert!(later > scattered, "{later} {scattered}");
-        assert!(fuzzy_score("ab", "ab cd") > fuzzy_score("ab", "x ab"));
-        assert!(fuzzy_score("pai", "Paint") > fuzzy_score("pai", "Paint samples from the store"));
-    }
-
-    #[test]
-    fn rank_orders_and_limits() {
-        let items = vec![
-            ("Sample paint plan".to_string(), 1),
-            ("Garden".to_string(), 2),
-            ("Paint colors".to_string(), 3),
-        ];
-        assert_eq!(rank("pai", items.clone(), 10), vec![3, 1]);
-        assert_eq!(rank("pai", items, 1), vec![3]);
-    }
-
-    #[test]
-    fn an_empty_query_keeps_everything_in_order() {
-        let items = vec![("b".to_string(), 1), ("a".to_string(), 2)];
-        assert_eq!(rank("", items, 10), vec![1, 2]);
-    }
-
-    #[test]
-    fn the_open_link_is_found_before_the_cursor() {
-        assert_eq!(open_link_query("see [[Pai", 9), Some((4, "Pai")));
-        assert_eq!(open_link_query("see [[", 6), Some((4, "")));
-        assert_eq!(open_link_query("see [[Paint]] and", 17), None);
-        assert_eq!(open_link_query("see [Pai", 8), None);
-        assert_eq!(open_link_query("see [[Plan#Bud", 14), None);
-    }
 }

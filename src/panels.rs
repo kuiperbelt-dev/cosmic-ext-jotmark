@@ -3,14 +3,29 @@
 use cosmic::iced::{Alignment, Length};
 use cosmic::widget::{self, button, column, container, icon, row, text};
 use cosmic::{Element, theme};
+use cosmic_ext_parts::empty;
+use cosmic_ext_parts::named::alone;
 
 use crate::app::{App, Message, starts_on};
 use crate::fl;
 use crate::keymap;
 use crate::listing;
-use crate::named::alone;
 use crate::rich;
 use crate::view::{muted, one_line};
+
+/// Asked when the window is to close and some text can neither be saved nor kept.
+pub fn unsaved_dialog(app: &App) -> Option<Element<'_, Message>> {
+    app.x.quit_ask.then(|| {
+        widget::dialog()
+            .title(fl!("unsaved-title"))
+            .primary_action(button::suggested(fl!("copy-text")).on_press(Message::CopyUnsaved))
+            .secondary_action(starts_on(
+                button::standard(fl!("cancel")).on_press(Message::QuitCancel),
+            ))
+            .tertiary_action(button::destructive(fl!("quit-anyway")).on_press(Message::Closed))
+            .into()
+    })
+}
 
 pub fn rename_dialog(app: &App) -> Option<Element<'_, Message>> {
     let value = app.x.rename_input.as_ref()?;
@@ -130,10 +145,8 @@ pub fn trash_list(app: &App) -> Element<'_, Message> {
     let mut col = column::with_capacity(n + 2).spacing(sp.space_xxxs);
     col = col.push(container(head).padding([sp.space_xs, sp.space_s]));
     if n == 0 {
-        col = col.push(
-            container(text::body(fl!("trash-none")).class(theme::Text::Custom(muted)))
-                .padding(sp.space_s),
-        );
+        let page = empty::page("user-trash-symbolic", fl!("trash-none"));
+        return col.push(page.view()).height(Length::Fill).into();
     } else {
         let empty = button::standard(fl!("trash-empty")).on_press(Message::TrashAskEmpty);
         col = col
@@ -179,9 +192,11 @@ pub fn trash_list(app: &App) -> Element<'_, Message> {
 pub fn trash_pane(app: &App) -> Element<'_, Message> {
     let sp = theme::spacing();
     let Some(t) = app.trash_selected() else {
-        return container(text::body(fl!("trash-pick")).class(theme::Text::Custom(muted)))
-            .center(Length::Fill)
-            .into();
+        // Beside an empty list its page says it already.
+        if app.x.trash.is_empty() {
+            return widget::space::horizontal().into();
+        }
+        return empty::page("user-trash-symbolic", fl!("trash-pick")).view();
     };
     let mut bar = row::with_capacity(5)
         .spacing(sp.space_xs)
@@ -205,7 +220,7 @@ pub fn trash_pane(app: &App) -> Element<'_, Message> {
                 .on_press(Message::TrashPurge),
         );
     // The date is left out where the buttons need the room.
-    let bar = if app.narrow {
+    let bar = if app.narrow || app.editor_width() < 520.0 {
         bar
     } else {
         bar.push(widget::space::horizontal()).push(
@@ -217,9 +232,14 @@ pub fn trash_pane(app: &App) -> Element<'_, Message> {
         )
     };
     let page = container(
-        container(widget::scrollable(rich::view(&t.body, &app.x.images)).height(Length::Fill))
-            .max_width(680.0)
-            .padding([sp.space_xs, sp.space_m]),
+        container(match &app.x.trash_text {
+            Some(text) => crate::page_view::read_only(app, text),
+            None => widget::scrollable(rich::view(&t.body, &app.x.images))
+                .height(Length::Fill)
+                .into(),
+        })
+        .max_width(680.0)
+        .padding([sp.space_xs, sp.space_m]),
     )
     .center_x(Length::Fill)
     .height(Length::Fill);
@@ -281,23 +301,20 @@ pub fn quick_key_section(app: &App) -> Element<'_, Message> {
         ),
         Some(State::Taken(_)) | None => (fl!("quick-key-taken"), None),
     };
-    let mut body = column::with_capacity(2)
-        .spacing(sp.space_xxs)
-        .push(text::body(says));
-    if let Some(a) = action {
-        body = body.push(a);
-    }
+    let mut line: Vec<Element<'_, Message>> = vec![text::body(says).width(Length::Fill).into()];
+    line.extend(action);
     widget::settings::section()
         .title(fl!("quick-note"))
-        .add(container(body).padding([sp.space_xs, sp.space_s]))
+        .add(widget::settings::item_row(line))
         .into()
 }
 
 /// Every key, grouped, from the table the app itself reads.
-pub fn shortcuts<'a>() -> Element<'a, Message> {
-    let all = keymap::shortcuts();
+pub fn shortcuts<'a>(new_editor: bool) -> Element<'a, Message> {
+    let all = keymap::listed(new_editor);
     let sections = keymap::Group::ALL
         .into_iter()
+        .filter(|g| all.iter().any(|k| k.group == *g))
         .map(|g| {
             let mut s = widget::settings::section().title(g.title());
             for k in all.iter().filter(|k| k.group == g) {

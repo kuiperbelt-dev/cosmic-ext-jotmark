@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime};
 use cosmic::app::Task;
 use cosmic::widget::toaster::Toast;
 
+use super::unsaved::Why;
 use super::{App, Message, Nav, Pane, focus_dialog, log};
 use crate::fl;
 
@@ -28,8 +29,9 @@ impl App {
             self.pane = Pane::List;
         }
         self.save_now();
+        self.name_left();
         self.drop_blank_untitled();
-        self.open = None;
+        self.desk.put(None);
         self.popup = None;
         self.query.clear();
         self.nav = Nav::Trash;
@@ -56,17 +58,12 @@ impl App {
                 self.query.clear();
                 self.refresh_list();
                 self.open_note(&rel);
-                if self.narrow {
-                    self.pane = Pane::Editor;
-                }
-                self.toasts
-                    .push(Toast::new(fl!("restored")).duration(Duration::from_secs(4)))
-                    .map(cosmic::Action::App)
+                self.show_editor();
+                self.timed_toast(Toast::new(fl!("restored")).duration(Duration::from_secs(4)))
             }
-            Err(_) => {
+            Err(e) => {
                 log("restoring a deleted note failed");
-                self.save_failed = true;
-                Task::none()
+                self.say_refused(&Why::of(&e))
             }
         }
     }
@@ -112,10 +109,7 @@ impl App {
         self.x.trash_sel = None;
         self.refresh_trash();
         if failed > 0 {
-            return self
-                .toasts
-                .push(Toast::new(fl!("delete-failed", count = failed)))
-                .map(cosmic::Action::App);
+            return self.timed_toast(Toast::new(fl!("delete-failed", count = failed)));
         }
         Task::none()
     }
