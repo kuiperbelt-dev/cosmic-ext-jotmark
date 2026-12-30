@@ -7,7 +7,7 @@
   <project_license>GPL-3.0-or-later</project_license>
 
   <name>Jotmark</name>
-  <summary>Notes app that keeps Markdown files, for the COSMIC™ desktop</summary>
+  <summary>Simple Markdown notes with sync, saved as plain text files</summary>
 
   <developer id="io.github.prestonbrown">
     <name>Preston Brown</name>
@@ -30,6 +30,10 @@
     <screenshot type="default">
       <caption>Folders, the note list and an open note</caption>
       <image>https://raw.githubusercontent.com/kuiperbelt-dev/cosmic-ext-jotmark/main/docs/images/main.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Notes as cards</caption>
+      <image>https://raw.githubusercontent.com/kuiperbelt-dev/cosmic-ext-jotmark/main/docs/images/cards.png</image>
     </screenshot>
     <screenshot>
       <caption>Quick Note</caption>
@@ -65,6 +69,17 @@
   </provides>
 
   <releases>
+    <release version="0.2.0" date="2026-12-30">
+      <description>
+        <ul>
+          <li>Paste a reminder from Listastic: it becomes a live card in the note</li>
+          <li>Show notes as cards, in your own order, and give them colors</li>
+          <li>Write right in the cells of a table</li>
+          <li>Drag the corner of a picture to resize it</li>
+          <li>Buttons and spacing follow the density set in COSMIC</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.3" date="2026-12-28">
       <description>
         <ul>
@@ -76,7 +91,6 @@
     <release version="0.1.2" date="2026-12-28">
       <description>
         <ul>
-          <li>Notes look finished while you write, with no Markdown signs; the earlier editor is a setting</li>
           <li>Settings, keyboard shortcuts and About open beside your notes</li>
           <li>A new sidebar that Tab reaches, and a search box that works in narrow windows</li>
           <li>Check marks in the View menu</li>

@@ -8,6 +8,7 @@ use std::time::SystemTime;
 
 use chrono::{DateTime, Local};
 
+use crate::NoteColor;
 use crate::base::{BaseStore, MemoryBase};
 use crate::frontmatter::Document;
 use crate::markdown::{Checklist, Page};
@@ -22,6 +23,7 @@ pub struct Note {
     pub title: String,
     pub preview: String,
     pub pinned: bool,
+    pub color: Option<NoteColor>,
     /// Frontmatter tags first, then `#tags` from the text, without duplicates.
     pub tags: Vec<String>,
     pub modified: SystemTime,
@@ -137,6 +139,8 @@ pub struct Vault {
     merger: Option<Merger>,
     /// Whether a first line of plain text is the title, also without a `#`.
     pub(crate) first_line_titles: bool,
+    /// What a note is called that has only a picture, or only several, and no name.
+    picture_titles: [String; 2],
 }
 
 fn is_hidden_name(name: &str) -> bool {
@@ -233,6 +237,12 @@ pub fn is_untitled(rel: &str) -> bool {
     is_untitled_stem(stem_of(rel))
 }
 
+/// Whether a file's name says nothing of its note: `Untitled`, or a web address with `-` for its signs.
+fn is_nameless_stem(stem: &str) -> bool {
+    let address = stem.starts_with("https---") || stem.starts_with("http---");
+    is_untitled_stem(stem) || address && !stem.contains(' ')
+}
+
 /// `Untitled`, `Untitled (2)`, and `Untitled 2`, which notes folders hold as well.
 fn is_untitled_stem(stem: &str) -> bool {
     let Some(rest) = stem.strip_prefix("Untitled") else {
@@ -287,6 +297,7 @@ impl Vault {
             base,
             merger: None,
             first_line_titles: false,
+            picture_titles: ["Picture".into(), "Pictures".into()],
         }
     }
 
@@ -306,11 +317,76 @@ impl Vault {
             return;
         }
         self.first_line_titles = on;
-        for n in self.notes_mut().values_mut() {
-            let page = Page::read(&n.body);
-            n.title = page.listed_as(stem_of(&n.rel), on);
-            n.preview = page.preview(&n.title);
+        self.title_again();
+    }
+
+    /// The words that stand in for the title of a note with one picture, and with several, and nothing else.
+    pub fn set_picture_titles(&mut self, words: [String; 2]) {
+        if self.picture_titles != words {
+            self.picture_titles = words;
+            self.title_again();
         }
+    }
+
+    fn title_again(&mut self) {
+        let titles: Vec<_> = self
+            .notes
+            .values()
+            .map(|n| (n.rel.clone(), self.titled(&n.rel, &Page::read(&n.body))))
+            .collect();
+        let notes = self.notes_mut();
+        for (rel, (title, preview)) in titles {
+            if let Some(n) = notes.get_mut(&rel) {
+                (n.title, n.preview) = (title, preview);
+            }
+        }
+    }
+
+    fn build_note(&self, rel: &str, text: &str, modified: SystemTime) -> Note {
+        let doc = Document::parse(text);
+        let body = doc.body_lf();
+        let page = Page::read(&body);
+        let (title, preview) = self.titled(rel, &page);
+        let mut tags = doc.tags();
+        for t in page.inline_tags() {
+            if !tags.contains(&t) {
+                tags.push(t);
+            }
+        }
+        Note {
+            rel: rel.to_string(),
+            folder: folder_of(rel).to_string(),
+            preview,
+            names: LinkNames {
+                path: rel.trim_end_matches(".md").to_lowercase(),
+                heading: page.title().map(|t| t.to_lowercase()),
+                first_line: page
+                    .first_line()
+                    .filter(|_| !body.lines().next().unwrap_or_default().contains("[["))
+                    .map(|t| t.to_lowercase()),
+            },
+            title,
+            pinned: doc.pinned(),
+            color: doc.color(),
+            tags,
+            modified,
+            checklist: page.checklist(),
+            parted: page.parted_words(),
+            body,
+        }
+    }
+
+    /// What the lists show of a note: its title and its preview.
+    pub(crate) fn titled(&self, rel: &str, page: &Page) -> (String, String) {
+        let stem = stem_of(rel);
+        let own = page.listed_as(stem, self.first_line_titles);
+        let named = own != stem || !is_nameless_stem(stem);
+        let title = Some(own.clone())
+            .filter(|_| named)
+            .or_else(|| page.named_by_pictures(&self.picture_titles))
+            .unwrap_or(own);
+        let preview = page.preview(&title);
+        (title, preview)
     }
 
     /// Every change to the index goes through here.
@@ -409,9 +485,12 @@ impl Vault {
         };
         let text = String::from_utf8_lossy(&text);
         let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-        let note = build_note(rel, &text, modified, self.first_line_titles);
+        let note = self.build_note(rel, &text, modified);
         let changed = self.notes.get(rel).is_none_or(|old| {
-            old.body != note.body || old.pinned != note.pinned || old.tags != note.tags
+            old.body != note.body
+                || old.pinned != note.pinned
+                || old.color != note.color
+                || old.tags != note.tags
         });
         let moved_time = self
             .notes
@@ -604,6 +683,8 @@ impl Vault {
         let rel = self.unique_rel(folder, "Untitled");
         write_atomic(&self.abs(&rel), text)?;
         self.base.set(&rel, text);
+        // A new note goes on top, also where a note of its name had another place.
+        crate::order::update(&self.root, |o| o.put_on_top(&rel));
         self.index_file(&rel);
         Ok(rel)
     }
@@ -633,6 +714,7 @@ impl Vault {
         rename_new(&self.abs(rel), &self.abs(&new))?;
         self.notes_mut().remove(rel);
         self.base.rename(rel, &new);
+        crate::order::update(&self.root, |o| o.rename(rel, &new));
         self.index_file(&new);
         Ok(Some(new))
     }
@@ -655,6 +737,12 @@ impl Vault {
             return true;
         }
         false
+    }
+
+    /// The note or folder that was `from` is `to` now: it keeps its place in the person's order.
+    pub fn keep_place(&self, from: &str, to: &str) {
+        let _lock = write_lock();
+        crate::order::update(&self.root, |o| o.rename(from, to));
     }
 
     /// Moves a note into the vault's `.trash` folder (which Obsidian also uses). Returns its name there,
@@ -903,39 +991,6 @@ fn start_of(text: &str, word: &str) -> Option<usize> {
             .rfind(|(_, c)| !c.is_alphanumeric())
             .map_or(0, |(i, c)| i + c.len_utf8()),
     )
-}
-
-fn build_note(rel: &str, text: &str, modified: SystemTime, first_line: bool) -> Note {
-    let doc = Document::parse(text);
-    let body = doc.body_lf();
-    let page = Page::read(&body);
-    let title = page.listed_as(stem_of(rel), first_line);
-    let mut tags = doc.tags();
-    for t in page.inline_tags() {
-        if !tags.contains(&t) {
-            tags.push(t);
-        }
-    }
-    Note {
-        rel: rel.to_string(),
-        folder: folder_of(rel).to_string(),
-        preview: page.preview(&title),
-        names: LinkNames {
-            path: rel.trim_end_matches(".md").to_lowercase(),
-            heading: page.title().map(|t| t.to_lowercase()),
-            first_line: page
-                .first_line()
-                .filter(|_| !body.lines().next().unwrap_or_default().contains("[["))
-                .map(|t| t.to_lowercase()),
-        },
-        title,
-        pinned: doc.pinned(),
-        tags,
-        modified,
-        checklist: page.checklist(),
-        parted: page.parted_words(),
-        body,
-    }
 }
 
 /// Writes through a hidden temporary file in the same folder, then renames it over the target.

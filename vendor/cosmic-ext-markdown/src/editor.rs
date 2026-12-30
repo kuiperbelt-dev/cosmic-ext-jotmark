@@ -21,7 +21,7 @@ use crate::binding::Binding;
 use crate::bubble::{self, Bubble};
 use crate::content::{CaretPlace, Content, Inner};
 use crate::look::{Look, ROW};
-use crate::parts::{self, Table};
+use crate::parts;
 use crate::view::{Gaps, Part, PartKind, Room};
 
 /// A line that the app claimed with [`Syntax::embed`](markdown_text::Syntax::embed), for the element it gives.
@@ -356,7 +356,7 @@ impl<'a, Message: Clone + 'static> Editor<'a, Message> {
             .link_around(at)
             .filter(|(_, l)| !matches!(l, Link::Tag(_)));
         // Before the text of a drawn link the caret is not in it.
-        let shown = document.shown(at.line);
+        let shown = document.shown_at(at);
         let before = |r: &Range<usize>| {
             at.col == r.start && shown.to_source(shown.to_shown(at.col), false) != at.col
         };
@@ -416,17 +416,13 @@ impl<'a, Message: Clone + 'static> Editor<'a, Message> {
         (!buttons.is_empty()).then(|| Bubble::new(buttons, key, row, seen))
     }
 
-    fn element(&self, part: &Part, content: &RefCell<Inner>, look: &Look) -> Element<'a, Message> {
-        let document =
-            |f: &dyn Fn(&markdown_text::Document) -> Table| f(&content.borrow().document);
+    fn element(&self, part: &Part, content: &RefCell<Inner>) -> Element<'a, Message> {
         match part.kind {
             PartKind::Check(done) => {
                 let toggle = Action::Edit(Edit::ToggleCheck { id: part.id });
                 let send = self.on_action.as_ref().filter(|_| self.edits());
                 parts::check(done, send.map(|f| f(toggle)))
             }
-            PartKind::Table => document(&|d| Table::read(d, part.line, look))
-                .element(self.on_link.clone().filter(|_| self.opens_links())),
             PartKind::Embed => {
                 let text = content.borrow().document.lines()[part.line]
                     .text()
@@ -703,7 +699,7 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer> for Editor<'_, M
             self.elements = self
                 .parts
                 .iter()
-                .map(|p| self.element(p, content, &look))
+                .map(|p| self.element(p, content))
                 .collect();
             let state = tree.state.downcast_mut::<State<Message>>();
             state.sort_trees(&mut tree.children, &self.parts);
@@ -721,15 +717,7 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer> for Editor<'_, M
                     let room = layout::Limits::new(Size::ZERO, Size::new(width, height));
                     node = element.as_widget_mut().layout(tree, renderer, &room);
                 }
-                let rows = if part.kind == PartKind::Table {
-                    parts::row_tops(&node)
-                } else {
-                    Vec::new()
-                };
-                changed |= content
-                    .borrow_mut()
-                    .view
-                    .measured(part, node.size().height, rows);
+                changed |= content.borrow_mut().view.measured(part, node.size().height);
                 nodes.push(node);
             }
             if !changed {

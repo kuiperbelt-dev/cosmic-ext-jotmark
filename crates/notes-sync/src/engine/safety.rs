@@ -31,6 +31,9 @@ pub(super) struct RunState {
     pub(super) bumped: bool,
     /// The run made a full listing (not one kept from before).
     pub fresh_listing: bool,
+    /// The order file's revision on the server as a full listing of this run saw it: `Some(None)` when it is
+    /// not there, `None` when the run listed nothing anew.
+    pub(super) order_there: Option<Option<String>>,
     /// Files that were gone here, and there, because the app had named them, see [`named`].
     pub(super) named_here: Named,
     pub(super) named_there: Named,

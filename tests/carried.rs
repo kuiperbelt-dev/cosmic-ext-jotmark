@@ -27,7 +27,7 @@ fn old_files() -> [(String, &'static str); 6] {
             ".local/state/cosmic-ext-jotmark/drafts/a.json".into(),
             "draft",
         ),
-        (".cache/cosmic-ext-jotmark/thumbs".into(), "thumbs"),
+        (".cache/cosmic-ext-jotmark/cards.json".into(), "cards"),
     ]
 }
 

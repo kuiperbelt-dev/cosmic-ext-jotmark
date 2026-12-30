@@ -11,8 +11,8 @@ use cosmic_ext_markdown::{
 use crate::app::{App, MenuAction, Message, PageMsg, starts_on};
 use crate::fl;
 use crate::keymap::{self, Does, EditorKey, PopupKey};
-use crate::rich;
 use crate::text::{Drawn, OnePage, drawn};
+use crate::{card_view, rich};
 
 /// Room for the scroll bar.
 const BAR: f32 = 12.0;
@@ -36,10 +36,16 @@ impl MenuAction {
                 Command::Quote => fl!("format-quote"),
                 Command::Indent => fl!("format-indent"),
                 Command::Outdent => fl!("format-outdent"),
+                Command::AddRow => fl!("table-add-row"),
+                Command::AddColumn => fl!("table-add-column"),
+                Command::DeleteRow => fl!("table-delete-row"),
+                Command::DeleteColumn => fl!("table-delete-column"),
+                Command::InsertTable => fl!("table-insert"),
             },
             MenuAction::Cut => fl!("cut"),
             MenuAction::Copy => fl!("copy"),
             MenuAction::CopyMarkdown => fl!("copy-markdown"),
+            MenuAction::PasteCard => fl!("paste-as-card"),
             MenuAction::SelectAll => fl!("select-all"),
             _ => String::new(),
         }
@@ -88,11 +94,15 @@ fn on_key(press: KeyPress, popup_open: bool) -> Option<Binding<Message>> {
     }
 }
 
-fn element<'a>(app: &'a App, e: &Embedded) -> Element<'a, Message> {
+fn element<'a>(app: &'a App, e: &Embedded, live: bool) -> Element<'a, Message> {
+    let id = e.id;
     match drawn(&e.text) {
         Some(Drawn::Picture { target, alt, width }) => {
-            rich::picture(app.x.images.get(&target), &alt, width)
+            let image = app.x.images.get(&target);
+            let on_size = move |width| Message::Page(PageMsg::SizePicture(id, width));
+            rich::picture(image, &alt, width, live.then_some(on_size))
         }
+        Some(Drawn::Card { link, title }) => card_view::view(&link, &title, None, app.things(live)),
         None => text::body(e.text.clone()).into(),
     }
 }
@@ -109,10 +119,10 @@ pub fn written<M: Clone + 'static>(note: &OnePage) -> Editor<'_, M> {
     }
 }
 
-fn plain<'a>(app: &'a App, note: &'a OnePage) -> Editor<'a, Message> {
+fn plain<'a>(app: &'a App, note: &'a OnePage, live: bool) -> Editor<'a, Message> {
     written(note)
         .on_link(|l| Message::Page(PageMsg::Open(l.into())))
-        .embed(move |e| element(app, &e))
+        .embed(move |e| element(app, &e, live))
 }
 
 /// The open note.
@@ -122,7 +132,15 @@ pub fn editor<'a>(app: &'a App, note: &'a OnePage) -> Element<'a, Message> {
     // It lies over everything in the window.
     let bubble = !(popup_open || dialog || app.x.drawer.is_some() || app.x.menu.is_some());
     let words = |w: String| if bubble { w } else { String::new() };
-    plain(app, note)
+    let editor = plain(app, note, true);
+    let editor = if app.card_open() {
+        editor
+            .height(cosmic::iced::Length::Shrink)
+            .min_height(crate::note_cards::LARGE_LEAST)
+    } else {
+        editor
+    };
+    editor
         .id(app.editor_id.clone())
         .on_action(|a| Message::Page(PageMsg::Do(a)))
         .on_caret(|at| Message::Page(PageMsg::Caret(at)))
@@ -138,7 +156,7 @@ pub fn editor<'a>(app: &'a App, note: &'a OnePage) -> Element<'a, Message> {
 
 /// A note that can only be read.
 pub fn read_only<'a>(app: &'a App, note: &'a OnePage) -> Element<'a, Message> {
-    plain(app, note)
+    plain(app, note, false)
         .on_action(|a| Message::Page(PageMsg::Deleted(a)))
         .read_only(true)
         .into()
@@ -225,6 +243,12 @@ fn entry(action: MenuAction, can: bool) -> Item<MenuAction, String> {
     }
 }
 
+/// "Paste as Card", gray until the clipboard has something an app makes a card of.
+pub fn paste_card_entry(app: &App) -> Item<MenuAction, String> {
+    let note = app.open_rel().is_some() && !app.trash_or_conflicts();
+    entry(MenuAction::PasteCard, note)
+}
+
 /// The entries of the Edit menu for the clipboard, with a line below them.
 pub fn clipboard_menu(app: &App) -> Vec<Item<MenuAction, String>> {
     let note = app.page();
@@ -239,6 +263,7 @@ pub fn clipboard_menu(app: &App) -> Vec<Item<MenuAction, String>> {
         entry(MenuAction::Copy, selected),
         entry(MenuAction::CopyMarkdown, selected),
         paste,
+        paste_card_entry(app),
         entry(MenuAction::SelectAll, note.is_some() && app.works_in_note()),
         Item::Divider,
     ]
@@ -246,8 +271,8 @@ pub fn clipboard_menu(app: &App) -> Vec<Item<MenuAction, String>> {
 
 pub fn format_menu(app: &App) -> Vec<Item<MenuAction, String>> {
     let note = app.page();
-    let mut all = Vec::with_capacity(Command::ALL.len() + 3);
-    for c in Command::ALL {
+    let mut all = Vec::with_capacity(Command::TEXT.len() + 5);
+    for &c in Command::TEXT {
         if matches!(c, Command::Heading1 | Command::BulletList | Command::Indent) {
             all.push(Item::Divider);
         }
@@ -271,6 +296,15 @@ pub fn format_menu(app: &App) -> Vec<Item<MenuAction, String>> {
             Item::CheckBox(label, None, on, action)
         });
     }
+    // Before the note was clicked, a new table goes to its end.
+    let can = |c| {
+        let new = c == Command::InsertTable;
+        note.is_some_and(|n| n.formats().can(c) || (new && !n.is_placed()))
+    };
+    let table = Command::TABLE.iter();
+    let table = table.map(|c| entry(MenuAction::Format(*c), can(*c)));
+    all.push(Item::Divider);
+    all.push(Item::Folder(fl!("table"), table.collect()));
     all
 }
 

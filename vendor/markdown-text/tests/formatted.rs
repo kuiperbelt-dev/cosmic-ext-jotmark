@@ -46,12 +46,12 @@ fn act(d: &mut Document, key: &str) {
         "Enter" => Action::Edit(Edit::Enter),
         "Back" => Action::Edit(Edit::Backspace),
         "Del" => Action::Edit(Edit::Delete),
-        "Bold" => Action::Format(Command::Bold),
-        "Italic" => Action::Format(Command::Italic),
-        "Code" => Action::Format(Command::Code),
         "Undo" => Action::Undo,
         "Redo" => Action::Redo,
-        other => panic!("no key {other}"),
+        other => {
+            let command = Command::from_name(&other.to_lowercase());
+            Action::Format(command.unwrap_or_else(|| panic!("no key {other}")))
+        }
     };
     d.perform(action, &mut Plain::default());
 }
@@ -418,11 +418,66 @@ fn an_element_is_text_while_it_is_typed() {
 }
 
 #[test]
-fn tables_open_as_text() {
-    let mut d = open("x‸\n\n| a |\n|---|\n| b |");
-    assert_eq!(d.open_lines(), 0..0);
-    keys(&mut d, "<Down*2>");
-    assert_eq!(d.open_lines(), 2..5);
+fn writing_in_a_cell_changes_no_byte_of_another() {
+    let head = "| Item  |  Price |\n|:------|-------:|\n";
+    let all = |rows: &str| format!("{head}{rows}");
+    let row = all("| Tiles |   12‸ |\n| Sink|90|");
+    for (pressed, rows) in [
+        ("0 kr", "| Tiles |   120 kr‸ |\n| Sink|90|"),
+        ("|", "| Tiles |   12\\|‸ |\n| Sink|90|"),
+        ("| b<Left*2><Back>", "| Tiles |   12‸ b |\n| Sink|90|"),
+        ("<Bold>x", "| Tiles |   12**x‸** |\n| Sink|90|"),
+        ("<Left*2><Back>", "| Tiles |   ‸12 |\n| Sink|90|"),
+        ("<Del>", "| Tiles |   12‸ |\n| Sink|90|"),
+        ("<Left*3>s", "| Tiless‸ |   12 |\n| Sink|90|"),
+        ("<Left*3> *Fine*", "| Tiles *Fine*‸ |   12 |\n| Sink|90|"),
+        ("<Down>\\", "| Tiles |   12 |\n| Sink|90\\‸ |"),
+        ("<Enter*2>x", "| Tiles |   12 |\n| Sink|90|\n\nx‸"),
+        ("<Indent*3>x", "| Tiles |   12 |\n| Sink|90|\n| x‸ |  |"),
+        ("<SelectLeft*3>x", "x‸"),
+    ] {
+        let end = if rows == "x‸" {
+            rows.into()
+        } else {
+            all(rows)
+        };
+        gives(&row, pressed, &end);
+    }
+    let mut d = open(&row);
+    let two_lines = Edit::Paste("a | b\n\n  **c**".to_string().into());
+    d.perform(Action::Edit(two_lines), &mut Plain::default());
+    let end = "| Tiles |   12a \\| b **c**‸ |\n| Sink|90|";
+    assert_eq!(marked(&d), all(end));
+    d.insert("\n![](a.png)\n");
+    let end = "| Tiles |   12a \\| b **c** |\n| Sink|90|\n\n![](a.png)\n‸";
+    assert_eq!(marked(&d), all(end));
+}
+
+#[test]
+fn rows_and_columns_come_and_go_with_their_alignments() {
+    let table = "| a | b‸ |\n| :- | -: |\n| 1 | 2 |\n| 3 | 4 |";
+    gives(
+        table,
+        "<Add-Row>x",
+        "| a | b |\n| :- | -: |\n|  | x‸ |\n| 1 | 2 |\n| 3 | 4 |",
+    );
+    gives(
+        table,
+        "<Down><Delete-Row>",
+        "| a | b |\n| :- | -: |\n| 3 | 4‸ |",
+    );
+    gives(table, "<Down><Delete-Row*2>", "‸");
+    gives(table, "<Delete-Column>", "| a‸ |\n| :- |\n| 1 |\n| 3 |");
+    gives(
+        "a‸ | b\n-|:-:\n1 | 2",
+        "<Add-Column>",
+        "a | ‸ | b\n-| --- |:-:\n1 |  | 2",
+    );
+    gives(
+        "one‸ two\nend",
+        "<Insert-Table>",
+        "one two\n\n| ‸ |  |\n| --- | --- |\n|  |  |\n|  |  |\n\nend",
+    );
 }
 
 #[test]
@@ -608,7 +663,7 @@ fn an_empty_line_that_others_need_stays() {
     gives("a\n‸\n---", "<Del>", "a\n\n‸---");
     gives("a\n\n‸---", "<Back>", "a‸\n\n---");
     gives("a\n\n‸\n---", "<Back>", "a\n‸\n---");
-    gives("|a|\n|---|\n\n‸b", "<Back>", "|a|\n|---|‸\n\nb");
+    gives("|a|\n|---|\n\n‸b", "<Back>", "|a‸|\n|---|\n\nb");
 }
 
 #[test]
@@ -873,8 +928,6 @@ fn an_empty_line_that_would_not_help_is_not_made() {
     let mut d = open("- item‸\nmore\n---");
     d.perform(Action::Format(Command::BulletList), &mut Plain::default());
     assert_eq!(d.text(), "item\nmore\n---");
-    // A lone `-` is a bullet for others with an empty line above it too.
-    gives("| a |\n⟨|---|⟩\n-", "y", "| a |\ny‸\n-");
 }
 
 #[test]
@@ -1000,16 +1053,7 @@ fn no_sign_of_a_row_is_lost_where_it_is_typed_or_pasted() {
 
 #[test]
 fn text_behind_a_selection_that_begins_with_a_row_of_a_table_stays_text() {
-    gives(
-        "| a |\n|---|\n⟨| 1 |\nb⟩~~~\nc",
-        "<Back>",
-        "| a |\n|---|\n‸\\~~~\nc",
-    );
-    gives(
-        "| a |\n|---|\n⟨| 1 |\n\n# b⟩~~~\nc",
-        "<Back>",
-        "| a |\n|---|\n# ‸~~~\nc",
-    );
+    gives("| a |\n|---|\n⟨| 1 |\nb⟩~~~\nc", "<Back>", "‸\\~~~\nc");
 }
 
 #[test]

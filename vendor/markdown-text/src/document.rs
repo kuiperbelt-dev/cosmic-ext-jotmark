@@ -6,6 +6,7 @@ use std::time::Instant;
 use crate::action::{Action, Edit};
 use crate::agree::Watch;
 use crate::by_hand::ByHand;
+use crate::cell::Cell;
 use crate::difference::difference;
 use crate::formatted::Sort;
 use crate::history::{History, Places, Run, Step, Swap};
@@ -49,6 +50,8 @@ pub struct Document {
     /// How many bytes of spaces before the caret were typed with those looks. Marks cannot end at a space, so the text
     /// does not say it until a letter follows.
     pub(crate) spaces: usize,
+    /// The cell of a drawn table that is written in.
+    pub(crate) cell: Option<Box<Cell>>,
     /// What was typed by hand in the line of the caret since that came there.
     pub(crate) by_hand: Option<ByHand>,
     /// The line that the app has claimed while it was being typed. It stays text until the caret leaves it.
@@ -100,6 +103,7 @@ impl Document {
             completing_note: false,
             typing: None,
             spaces: 0,
+            cell: None,
             by_hand: None,
             claimed: None,
             watch: None,
@@ -183,6 +187,9 @@ impl Document {
     /// The selection as Markdown. Where it covers all that a piece shows, such as a bold word, the piece's hidden
     /// characters come along. `None` where nothing that is seen is selected.
     pub fn copy(&self) -> Option<String> {
+        if let Some(cell) = self.open_cell() {
+            return cell.inner.copy();
+        }
         let (a, b) = self.widened().filter(|_| self.selection_is_seen())?;
         if let Some(closed) = self.copy_across_marks(a, b) {
             return Some(closed);
@@ -223,6 +230,9 @@ impl Document {
 
     /// The link around a place.
     pub fn link_at(&self, at: Pos) -> Option<Link> {
+        if self.line(at.line).is_some() && self.draws_cells(at.line) {
+            return self.ask_cell(at, |d, at, _| d.link_at(at));
+        }
         fn find(line: &str, all: &[Piece], col: usize) -> Option<Link> {
             let p = all.iter().find(|p| p.all().contains(&col))?;
             p.link(line).or_else(|| find(line, &p.inside, col))
@@ -233,6 +243,12 @@ impl Document {
     /// The link that the caret is in when it is at a place, with its bytes in the line. An address or tag goes
     /// on where it ends, so its end is in it too.
     pub fn link_around(&self, at: Pos) -> Option<(Range<usize>, Link)> {
+        if self.line(at.line).is_some() && self.draws_cells(at.line) {
+            return self.ask_cell(at, |d, at, out| {
+                let (r, link) = d.link_around(at)?;
+                Some((out(r.start)..out(r.end), link))
+            });
+        }
         fn find(line: &str, all: &[Piece], col: usize) -> Option<(Range<usize>, Link)> {
             let within = |p: &&Piece| p.all().contains(&col) || p.text.end == col;
             all.iter().filter(within).find_map(|p| {
@@ -301,8 +317,21 @@ impl Document {
             .unwrap_or_default()
     }
 
+    /// The line that a place is in as it is on show, or the cell of a drawn table.
+    pub fn shown_at(&self, at: Pos) -> Shown {
+        if self.draws_cells(at.line) {
+            self.shown_cell(at.line, self.column_at(at))
+        } else {
+            self.shown(at.line)
+        }
+    }
+
     /// The line as it is on show with the caret at a byte of it.
     pub(crate) fn shown_with_caret(&self, line: usize, col: usize) -> Shown {
+        if self.is_drawn_table(line) {
+            let column = self.column_at(Pos::new(line, col));
+            return self.shown_cell(line, column);
+        }
         let reveal = match (self.as_text, self.active) {
             (true, _) => Reveal::All,
             (_, true) => self.reveal_at(line, col),
@@ -352,6 +381,8 @@ impl Document {
 
     /// Puts the caret at `caret` and the other end of the selection at `anchor`.
     pub fn select(&mut self, anchor: impl Into<Option<Pos>>, caret: Pos) {
+        // What was typed in a cell so far, such as a space at its end, is no longer being typed.
+        self.cell = None;
         self.anchor = anchor.into().map(|a| self.lines.clamp(a));
         self.put_caret(self.lines.clamp(caret));
         if let Some(a) = self.anchor
@@ -360,6 +391,7 @@ impl Document {
         {
             self.anchor = Some(self.out_of_marks(a, a < self.caret));
             self.caret = self.out_of_marks(self.caret, self.caret < a);
+            self.take_whole_tables();
         }
         self.history.end_run();
         self.reopen();
@@ -499,7 +531,7 @@ impl Document {
     }
 
     /// Makes swaps that are each as they are after those before them, and notes them for undo.
-    fn swap(
+    pub(crate) fn swap(
         &mut self,
         swaps: Vec<Swap>,
         before: Places,
@@ -551,6 +583,11 @@ impl Document {
         [self.open_link, self.written_link] = links.map(|at| at.map(|at| self.lines.pos(at)));
     }
 
+    /// All that was done so far, with nothing left to undo.
+    pub(crate) fn take_steps(&mut self) -> Vec<Step> {
+        self.history.take_steps()
+    }
+
     /// How many swaps the step that is being made has so far. 0 outside of one.
     pub(crate) fn swaps_so_far(&self) -> usize {
         self.batch.as_ref().map_or(0, |s| s.swaps.len())
@@ -595,8 +632,11 @@ impl Document {
     }
 
     /// Puts text in place of the selection, or at the caret, and the caret behind it. Its line endings become those
-    /// of the document.
+    /// of the document. In a cell of a drawn table one line goes into the cell, and more of them below the table.
     pub fn insert(&mut self, text: &str) {
+        if self.insert_in_table(text) {
+            return;
+        }
         self.insert_as(text, Run::Alone);
     }
 
@@ -883,7 +923,7 @@ impl Document {
         }
     }
 
-    fn edit(&mut self, edit: Edit) {
+    pub(crate) fn edit(&mut self, edit: Edit) {
         if self.is_formatted() && self.edit_formatted(&edit) {
             return;
         }
@@ -928,6 +968,7 @@ impl Document {
             }
             // Text that is on show as it is gets no other changes than those that are made.
             Action::Edit(edit) if self.as_text && edit != Edit::Enter => self.edit(edit),
+            Action::Edit(edit) if self.edit_cell(&edit) => {}
             Action::Edit(edit) => {
                 let changed = self.lines_to_change(&edit);
                 self.noting_enter(&edit, |d| {
@@ -937,6 +978,7 @@ impl Document {
                 });
             }
             Action::Format(command) => self.agreeing(None, |d| d.format(command)),
+            Action::ShowAddress if self.show_address_in_cell(shape) => {}
             Action::ShowAddress => self.show_address(),
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),
@@ -970,6 +1012,7 @@ impl Document {
                 if self.anchor == Some(self.caret) {
                     self.anchor = None;
                 }
+                self.take_whole_tables();
             }
         }
         if !self.pointer_down {

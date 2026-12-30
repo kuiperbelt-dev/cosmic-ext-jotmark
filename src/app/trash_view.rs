@@ -1,12 +1,13 @@
 //! The Recently deleted view: the vault's `.trash` listed, with restore, delete for good and empty.
 
+use cosmic_ext_log::{debug, error};
 use std::time::{Duration, SystemTime};
 
 use cosmic::app::Task;
 use cosmic::widget::toaster::Toast;
 
 use super::unsaved::Why;
-use super::{App, Message, Nav, Pane, focus_dialog, log};
+use super::{App, Message, Nav, Pane, focus_dialog};
 use crate::fl;
 
 impl App {
@@ -53,7 +54,7 @@ impl App {
         };
         match self.vault.restore_trashed(&name) {
             Ok(rel) => {
-                log("note restored from the trash");
+                debug!("notes", "note restored from the trash");
                 self.nav = Nav::All;
                 self.query.clear();
                 self.refresh_list();
@@ -62,7 +63,7 @@ impl App {
                 self.timed_toast(Toast::new(fl!("restored")).duration(Duration::from_secs(4)))
             }
             Err(e) => {
-                log("restoring a deleted note failed");
+                error!("restore-failed", "restoring a deleted note failed");
                 self.say_refused(&Why::of(&e))
             }
         }
@@ -103,9 +104,10 @@ impl App {
                 Err(_) => failed += 1,
             }
         }
-        log(&format!(
+        debug!(
+            "notes",
             "{gone} notes deleted for good, {failed} could not be"
-        ));
+        );
         self.x.trash_sel = None;
         self.refresh_trash();
         if failed > 0 {

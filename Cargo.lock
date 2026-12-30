@@ -1033,10 +1033,11 @@ dependencies = [
 
 [[package]]
 name = "cosmic-ext-jotmark"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "cosmic-ext-log",
  "cosmic-ext-markdown",
  "cosmic-ext-new-id",
  "cosmic-ext-parts",
@@ -1046,11 +1047,14 @@ dependencies = [
  "i18n-embed",
  "i18n-embed-fl",
  "image",
+ "jiff 0.2.35",
+ "jiff 1.1.1",
  "libcosmic",
  "notes-core",
  "notes-sync",
  "percent-encoding",
  "rust-embed",
+ "scrap-core",
  "serde",
  "serde_json",
  "smithay-clipboard",
@@ -1058,6 +1062,10 @@ dependencies = [
  "tokio",
  "zbus 5.19.0",
 ]
+
+[[package]]
+name = "cosmic-ext-log"
+version = "0.1.0"
 
 [[package]]
 name = "cosmic-ext-markdown"
@@ -5102,6 +5110,19 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "scrap-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "jiff 0.2.35",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zbus 5.19.0",
+]
 
 [[package]]
 name = "sctk-adwaita"

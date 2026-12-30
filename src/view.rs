@@ -43,6 +43,15 @@ pub(crate) fn one_line<'a>(t: widget::Text<'a, cosmic::Theme>) -> widget::Text<'
 
 pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
     let has_note = app.open_rel().is_some();
+    // The text of a note that is only marked among the cards is out of reach.
+    let has_text = has_note && !app.note_hidden();
+    let text_item = |label: String, action: MenuAction| {
+        if has_text {
+            Item::Button(label, None, action)
+        } else {
+            Item::ButtonDisabled(label, None, action)
+        }
+    };
     let note_item = |label: String, action: MenuAction| {
         if has_note {
             Item::Button(label, None, action)
@@ -77,10 +86,11 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
         history_item(fl!("undo"), app.can_undo(), MenuAction::Undo),
         history_item(fl!("redo"), app.can_redo(), MenuAction::Redo),
         Item::Divider,
-        note_item(fl!("insert-link"), MenuAction::InsertLink),
-        note_item(fl!("insert-image"), MenuAction::InsertImage),
-        note_item(fl!("checklist"), MenuAction::Checklist),
-        note_item(fl!("menu-tags"), MenuAction::Tags),
+        text_item(fl!("insert-link"), MenuAction::InsertLink),
+        text_item(fl!("insert-image"), MenuAction::InsertImage),
+        text_item(fl!("checklist"), MenuAction::Checklist),
+        text_item(fl!("menu-tags"), MenuAction::Tags),
+        text_item(fl!("menu-color"), MenuAction::Color),
         note_item(fl!("pin"), MenuAction::Pin),
         note_item(fl!("menu-rename"), MenuAction::Rename),
         note_item(fl!("move-to"), MenuAction::MoveNote),
@@ -106,15 +116,20 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
         trees.push((fl!("menu-edit"), edit));
         trees.push((fl!("menu-format"), crate::page_view::format_menu(app)));
     } else {
+        edit.splice(
+            3..3,
+            [crate::page_view::paste_card_entry(app), Item::Divider],
+        );
         trees.push((fl!("menu-edit"), edit));
     }
     trees.push((
         fl!("menu-view"),
         view_menu(
             app.new_editor(),
-            has_note,
+            has_text,
             app.source_mode(),
             app.sidebar_open,
+            (app.cards_shown_chosen(), app.mine_chosen()),
         ),
     ));
     vec![
@@ -140,6 +155,7 @@ pub(crate) fn view_menu(
     has_note: bool,
     markdown_on: bool,
     sidebar_on: bool,
+    (cards_on, my_order): (bool, bool),
 ) -> Vec<Item<MenuAction, String>> {
     let view = |label, on, action| {
         if has_note {
@@ -159,6 +175,18 @@ pub(crate) fn view_menu(
     let mut all: Vec<_> = formatted.into_iter().collect();
     all.extend([
         view(fl!("markdown"), markdown_on, MenuAction::ToggleMarkdown),
+        Item::Divider,
+        Item::CheckBox(fl!("layout-list"), None, !cards_on, MenuAction::ListView),
+        Item::CheckBox(fl!("layout-cards"), None, cards_on, MenuAction::CardsView),
+        Item::Divider,
+        Item::CheckBox(
+            fl!("order-newest"),
+            None,
+            !my_order,
+            MenuAction::NewestFirst,
+        ),
+        Item::CheckBox(fl!("order-mine"), None, my_order, MenuAction::MyOrder),
+        Item::Divider,
         Item::CheckBox(
             fl!("toggle-sidebar"),
             None,
@@ -270,6 +298,8 @@ pub fn content(app: &App) -> Element<'_, Message> {
             r.push(first_note_page(app))
         } else if app.pane == Pane::Editor {
             r.push(editor_pane(app))
+        } else if app.cards_view() {
+            r.push(crate::note_cards::page(app))
         } else {
             r.push(
                 container(note_list(app))
@@ -287,6 +317,8 @@ pub fn content(app: &App) -> Element<'_, Message> {
         }
         r = if nothing_yet(app) {
             r.push(first_note_page(app))
+        } else if app.cards_view() {
+            r.push(crate::note_cards::page(app))
         } else {
             r.push(
                 container(note_list(app))
@@ -307,6 +339,17 @@ pub fn content(app: &App) -> Element<'_, Message> {
     let list_seen = !app.narrow || (!app.sidebar_open && app.pane == Pane::List);
     let line = (form == search::Form::Line && list_seen)
         .then(|| container(search_box(app, form)).padding([sp.space_xxs, sp.space_xxs]));
+    // Among cards the page stays where it is in the window's tree, so it keeps its scroll place.
+    let r: Element<'_, Message> = if app.card_open() {
+        let note = column::with_capacity(2)
+            .push_maybe(app.not_saved_line().map(not_saved))
+            .push(editor_pane(app));
+        crate::note_cards::large(r.into(), note.into())
+    } else if app.cards_view() && !app.narrow {
+        cosmic::iced::widget::stack![r].into()
+    } else {
+        r.into()
+    };
     let col = column::with_capacity(3)
         .push_maybe(
             app.narrow
@@ -324,7 +367,7 @@ pub fn content(app: &App) -> Element<'_, Message> {
 }
 
 /// The line that stays while text is waiting to be saved.
-fn not_saved<'a>(line: String) -> Element<'a, Message> {
+pub(crate) fn not_saved<'a>(line: String) -> Element<'a, Message> {
     let sp = theme::spacing();
     row::with_capacity(3)
         .spacing(sp.space_xs)
@@ -375,33 +418,20 @@ fn sidebar(app: &App) -> Element<'_, Message> {
     let tags = vault.tags();
     if !tags.is_empty() {
         rows.push(sidebar::heading(fl!("tags")));
-        let mut chips = row::with_capacity(tags.len()).spacing(sp.space_xxs);
-        let mut line = column::with_capacity(4).spacing(sp.space_xxs);
-        let mut on_line = 0;
+        let mut chips: Vec<Element<'_, Message>> = Vec::with_capacity(tags.len());
         for (t, _) in tags {
             let nav = Nav::Tag(t.clone());
             let selected = app.nav == nav && !searching;
-            let chip = button::custom(text::caption(format!("#{t}")))
-                .padding([sp.space_xxxs, sp.space_xs])
-                .class(if selected {
-                    theme::Button::Suggested
-                } else {
-                    theme::Button::Standard
-                })
-                .on_press(Message::Nav(nav));
-            chips = chips.push(chip);
-            on_line += 1;
-            if on_line == 2 {
-                line = line.push(std::mem::replace(
-                    &mut chips,
-                    row::with_capacity(2).spacing(sp.space_xxs),
-                ));
-                on_line = 0;
+            let label = format!("#{t}");
+            let chip = if selected {
+                button::suggested(label)
+            } else {
+                button::standard(label)
             }
+            .on_press(Message::Nav(nav));
+            chips.push(chip.into());
         }
-        if on_line > 0 {
-            line = line.push(chips);
-        }
+        let line = widget::flex_row(chips).spacing(sp.space_xxs);
         rows.push(container(line).padding([0, sp.space_s]).into());
     }
     rows.push(nav_item(
@@ -420,6 +450,7 @@ fn sidebar(app: &App) -> Element<'_, Message> {
 
 fn heading_label(h: Heading) -> String {
     match h {
+        Heading::Rest => String::new(),
         Heading::Pinned => fl!("pinned"),
         Heading::Group(Group::Pinned) => fl!("pinned"),
         Heading::Group(Group::Today) => fl!("group-today"),
@@ -446,6 +477,29 @@ fn list_title(app: &App) -> String {
 /// The height of a line of the list's title.
 const TITLE_LINE: f32 = 30.0;
 
+/// The row over the notes: where you are, the choice of layout and New.
+pub(crate) fn list_head(app: &App) -> Element<'_, Message> {
+    let sp = theme::spacing();
+    // A list without notes offers the first one in its middle.
+    let offered = app.listed_nothing() && app.query.trim().is_empty();
+    let new = button::standard(fl!("new-button"))
+        .leading_icon(icon::from_name("list-add-symbolic").size(16))
+        .on_press_maybe((!app.folder_missing()).then_some(Message::NewNote));
+    let head = row::with_capacity(3)
+        .align_y(Alignment::Center)
+        .spacing(sp.space_xs)
+        .push(one_line(text::title4(list_title(app))).width(Length::Fill))
+        .push(crate::note_cards::switches(
+            app.cards_shown_chosen(),
+            app.mine_chosen(),
+        ))
+        .push_maybe((!offered).then_some(new));
+    container(head)
+        .padding([0, sp.space_s])
+        .center_y(Length::Fixed(TITLE_LINE + 2.0 * f32::from(sp.space_xs)))
+        .into()
+}
+
 fn note_list(app: &App) -> Element<'_, Message> {
     if app.nav == Nav::Trash {
         return crate::panels::trash_list(app);
@@ -454,33 +508,20 @@ fn note_list(app: &App) -> Element<'_, Message> {
         return crate::sync_view::conflict_list(app);
     }
     let sp = theme::spacing();
-    let empty = !app.rows.iter().any(|r| matches!(r, Row::Note(_)));
-    // A list without notes offers the first one in its middle.
-    let offered = empty && app.query.trim().is_empty();
-    let new = button::standard(fl!("new-button"))
-        .leading_icon(icon::from_name("list-add-symbolic").size(16))
-        .on_press_maybe((!app.folder_missing()).then_some(Message::NewNote));
-    let head = row::with_capacity(2)
-        .align_y(Alignment::Center)
-        .spacing(sp.space_xs)
-        .push(one_line(text::title4(list_title(app))).width(Length::Fill))
-        .push_maybe((!offered).then_some(new));
-    let head = container(head)
-        .padding([0, sp.space_s])
-        .center_y(Length::Fixed(TITLE_LINE + 2.0 * f32::from(sp.space_xs)));
+    let head = list_head(app);
     let mut top = column::with_capacity(2).spacing(sp.space_xxxs);
     if app.offers_quick_key() {
         top = top.push(crate::panels::quick_key_offer());
     }
-    let below: Element<'_, Message> = if empty {
+    let below: Element<'_, Message> = if app.listed_nothing() {
         // The page stands in the middle of what is left, which a list that scrolls has no measure of.
         top.push(empty_list(app)).height(Length::Fill).into()
     } else {
         let rows = crate::kept::kept(app.list_key(), || note_rows(app));
-        widget::scrollable(top.push(rows))
+        let list = widget::scrollable(top.push(rows))
             .id(app.list_id.clone())
-            .height(Length::Fill)
-            .into()
+            .height(Length::Fill);
+        crate::sorting::area(list)
     };
     column::with_capacity(2)
         .spacing(sp.space_xxxs)
@@ -498,20 +539,7 @@ fn note_rows(app: &App) -> Element<'static, Message> {
     let mut rows: Vec<Element<'static, Message>> = Vec::with_capacity(app.rows.len());
     for r in &app.rows {
         match r {
-            Row::Heading(h) => {
-                let mut line = row::with_capacity(2)
-                    .spacing(sp.space_xxs)
-                    .align_y(Alignment::Center);
-                if matches!(h, Heading::Pinned) {
-                    line = line.push(icon::from_name("pin-symbolic").size(12));
-                }
-                line = line.push(
-                    text::caption_heading(heading_label(*h)).class(theme::Text::Custom(muted)),
-                );
-                let line =
-                    container(line).padding([sp.space_s, sp.space_s, sp.space_xxs, sp.space_s]);
-                rows.push(line.into());
-            }
+            Row::Heading(h) => rows.push(heading_row(*h)),
             Row::Note(rel) => {
                 if let Some(e) = note_row(app, rel) {
                     // Every row is wrapped, so that selecting one does not change the shape of its widgets.
@@ -533,9 +561,29 @@ fn note_rows(app: &App) -> Element<'static, Message> {
     col.into()
 }
 
+/// The heading over the notes of a time, or over the pinned ones.
+pub(crate) fn heading_row(h: Heading) -> Element<'static, Message> {
+    let sp = theme::spacing();
+    if h == Heading::Rest {
+        return container(widget::divider::horizontal::default())
+            .padding([sp.space_xxs, sp.space_s])
+            .into();
+    }
+    let mut line = row::with_capacity(2)
+        .spacing(sp.space_xxs)
+        .align_y(Alignment::Center);
+    if matches!(h, Heading::Pinned) {
+        line = line.push(icon::from_name("pin-symbolic").size(12));
+    }
+    line = line.push(text::caption_heading(heading_label(h)).class(theme::Text::Custom(muted)));
+    container(line)
+        .padding([sp.space_s, sp.space_s, sp.space_xxs, sp.space_s])
+        .into()
+}
+
 /// The folder a row names: none for the folder that is open, and what is below it for its subfolders. Outside a
 /// folder, and in search results, the whole path.
-fn row_folder<'a>(nav: &Nav, searching: bool, folder: &'a str) -> &'a str {
+pub(crate) fn row_folder<'a>(nav: &Nav, searching: bool, folder: &'a str) -> &'a str {
     match nav {
         Nav::Folder(open) if !searching => folder
             .strip_prefix(open.as_str())
@@ -545,7 +593,7 @@ fn row_folder<'a>(nav: &Nav, searching: bool, folder: &'a str) -> &'a str {
 }
 
 /// What an empty list says, and the next step it offers.
-fn empty_list(app: &App) -> Element<'_, Message> {
+pub(crate) fn empty_list(app: &App) -> Element<'_, Message> {
     if !app.query.trim().is_empty() {
         return empty::page("system-search-symbolic", fl!("no-results")).view();
     }
@@ -563,14 +611,19 @@ pub(crate) fn list_item() -> theme::Button {
     theme::Button::ListItem(theme::active().cosmic().radius_s())
 }
 
+/// What lies over the marked note.
+pub(crate) fn selected_tint(t: &cosmic::Theme) -> cosmic::iced::Color {
+    let mut c: cosmic::iced::Color = t.cosmic().accent.base.into();
+    c.a = t.cosmic().small_widget_divider().alpha;
+    c
+}
+
 pub(crate) fn row_button(selected: bool) -> theme::Button {
     use cosmic::widget::button::{Catalog, Style};
     let base = list_item;
     let tint = move |t: &cosmic::Theme, mut s: Style| {
         if selected {
-            let mut c: cosmic::iced::Color = t.cosmic().accent.base.into();
-            c.a = t.cosmic().small_widget_divider().alpha;
-            s.background = Some(cosmic::iced::Background::Color(c));
+            s.background = Some(cosmic::iced::Background::Color(selected_tint(t)));
         }
         s
     };
@@ -597,7 +650,10 @@ fn note_row(app: &App, rel: &str) -> Option<Element<'static, Message>> {
         .iter()
         .find(|h| h.rel == rel)
         .map(|h| h.snippet.clone())
-        .unwrap_or_else(|| note.preview.clone());
+        .unwrap_or_else(|| {
+            let card = app.x.cards.preview(note.body(), &note.preview);
+            card.unwrap_or_else(|| note.preview.clone())
+        });
     let second = row::with_capacity(2)
         .spacing(sp.space_xs)
         .push(text::caption(when))
@@ -618,22 +674,15 @@ fn note_row(app: &App, rel: &str) -> Option<Element<'static, Message>> {
     let mut first = row::with_capacity(3)
         .spacing(sp.space_xxs)
         .align_y(Alignment::Center);
-    if app.is_unsaved(rel) {
-        first = first.push(not_saved_mark());
+    let (before, after) = row_marks(app, rel);
+    for mark in before {
+        first = first.push(mark);
     }
-    if app.s.conflicts.iter().any(|c| c.path == rel) {
-        first = first.push(icon::from_name("dialog-warning-symbolic").size(14));
-    }
-    first = first.push(
-        one_line(text::body(note.title.clone()).font(cosmic::font::bold())).width(Length::Fill),
-    );
-    if app.s.status.is_some() && app.s.pending.contains(rel) {
-        first = first.push(widget::tooltip(
-            icon::from_name("network-transmit-symbolic").size(12),
-            text::caption(fl!("sync-waiting-note")),
-            widget::tooltip::Position::Left,
-        ));
-    }
+    first = first
+        .push(
+            one_line(text::body(note.title.clone()).font(cosmic::font::bold())).width(Length::Fill),
+        )
+        .push_maybe(after);
     let col = column::with_capacity(3)
         .spacing(sp.space_xxxs)
         .push(first)
@@ -644,27 +693,68 @@ fn note_row(app: &App, rel: &str) -> Option<Element<'static, Message>> {
         .width(Length::Fill)
         .class(row_button(selected))
         .selected(selected)
-        .on_press(Message::Select(rel.to_string()))
-        .into();
+        .on_press(Message::Select(rel.to_string()));
+    let row = match note.color {
+        Some(color) => cosmic::iced::widget::stack![row, crate::colors::bar(color)].into(),
+        None => row.into(),
+    };
+    Some(as_row(app, rel, note.title.clone(), row))
+}
+
+/// The marks before and after a note's title: not saved, in conflict, waiting to sync.
+pub(crate) fn row_marks(
+    app: &App,
+    rel: &str,
+) -> (
+    Vec<Element<'static, Message>>,
+    Option<Element<'static, Message>>,
+) {
+    let mut before = Vec::new();
+    if app.is_unsaved(rel) {
+        before.push(not_saved_mark());
+    }
+    if app.s.conflicts.iter().any(|c| c.path == rel) {
+        before.push(icon::from_name("dialog-warning-symbolic").size(14).into());
+    }
+    let waits = app.s.status.is_some() && app.s.pending.contains(rel);
+    let after = waits.then(|| {
+        widget::tooltip(
+            icon::from_name("network-transmit-symbolic").size(12),
+            text::caption(fl!("sync-waiting-note")),
+            widget::tooltip::Position::Left,
+        )
+        .into()
+    });
+    (before, after)
+}
+
+/// `row`, which stands for the note `rel`, with its right-click menu and its drag to a folder or another place.
+pub(crate) fn as_row(
+    app: &App,
+    rel: &str,
+    title: String,
+    row: Element<'static, Message>,
+) -> Element<'static, Message> {
     let row = crate::folder_view::with_menu(MenuTarget::Note(rel.to_string()), row);
     let dragged = rel.to_string();
     let begins = Message::Folder(FolderMsg::Dragged(dragged.clone()));
-    let title = note.title.clone();
-    Some(
-        widget::dnd_source::<Message, NoteDrag>(row)
-            .drag_content(move || NoteDrag(dragged.clone()))
-            .on_start(Some(begins))
-            .drag_icon(move |_| {
-                (
-                    // A row keeps no state, which the state given here has to match.
-                    row![popup_box::<()>(one_line(text::body(title.clone())), 200.0)].into(),
-                    cosmic::iced::core::widget::tree::State::None,
-                    // Beside the pointer, clear of the folder it is over.
-                    cosmic::iced::Vector::new(12.0, 8.0),
-                )
-            })
-            .into(),
-    )
+    let row = widget::dnd_source::<Message, NoteDrag>(row)
+        .drag_content(move || NoteDrag(dragged.clone()))
+        .on_start(Some(begins))
+        .on_cancel(Some(Message::SortEnd))
+        .on_finish(Some(Message::SortEnd))
+        .drag_icon(move |_| {
+            (
+                // A row keeps no state, which the state given here has to match.
+                row![popup_box::<()>(one_line(text::body(title.clone())), 200.0)].into(),
+                cosmic::iced::core::widget::tree::State::None,
+                // Beside the pointer, clear of the folder it is over.
+                cosmic::iced::Vector::new(12.0, 8.0),
+            )
+        })
+        .into();
+    let pinned = app.vault().note(rel).is_some_and(|n| n.pinned);
+    crate::sorting::Spot::around(row, rel, pinned, app.x.sort.clone())
 }
 
 fn not_saved_mark<'a>() -> Element<'a, Message> {
@@ -731,9 +821,11 @@ fn editor_key_binding(kp: KeyPress, popup_open: bool) -> Option<Binding<Message>
         Some(Does::Menu(MenuAction::Paste | MenuAction::Checklist)) => {
             Some(Binding::Sequence(Vec::new()))
         }
-        // The app pastes, so that a picture becomes a file.
+        // The app copies and pastes: a card in the text is written out for other apps, and comes back as one.
         _ => match keymap::editing(kp)? {
             Binding::Paste => Some(Binding::Custom(Message::Menu(MenuAction::Paste))),
+            Binding::Copy => Some(Binding::Custom(Message::CopyText { cut: false })),
+            Binding::Cut => Some(Binding::Custom(Message::CopyText { cut: true })),
             other => Some(other),
         },
     }
@@ -778,9 +870,14 @@ pub(crate) fn toolbar_fit(
         - if sidebar_open { SIDEBAR_W } else { 0.0 }
         - LIST_W
         - 3.0 * f32::from(sp.space_xxs);
+    fit_of(pane, sp)
+}
+
+/// What the toolbar shows in an editor `pane` wide.
+fn fit_of(pane: f32, sp: &cosmic::cosmic_theme::Spacing) -> ToolbarFit {
     let pitch = 16.0 + 2.0 * f32::from(sp.space_xxs) + f32::from(sp.space_xs);
     let edges = 2.0 * f32::from(sp.space_s);
-    let icons = 6.0 * pitch + edges;
+    let icons = 7.0 * pitch + edges;
     let labeled = 84.0 + 2.0 * f32::from(sp.space_s);
     let count = 84.0 + f32::from(sp.space_xs);
     if pane >= icons + labeled + count {
@@ -805,7 +902,13 @@ pub(crate) fn lit(on: bool) -> theme::Button {
 fn toolbar(app: &App) -> Element<'_, Message> {
     let sp = theme::spacing();
     let pinned = app.open_pinned();
-    let fit = toolbar_fit(app.room(), app.sidebar_shown(), &sp);
+    let large = app.card_open();
+    let fit = if large {
+        // Less the button that closes it.
+        fit_of(app.editor_width() - f32::from(sp.space_xl), &sp)
+    } else {
+        toolbar_fit(app.room(), app.sidebar_shown(), &sp)
+    };
     let mut r = row::with_capacity(8)
         .spacing(if fit == ToolbarFit::Icons || app.narrow {
             sp.space_xxxs
@@ -846,6 +949,16 @@ fn toolbar(app: &App) -> Element<'_, Message> {
             .tooltip(fl!("tags"))
             .on_press(Message::ToggleTags),
         )
+        .push(widget::tooltip(
+            button::custom(
+                container(crate::colors::sign(app.open_color())).center(Length::Fixed(16.0)),
+            )
+            .padding(sp.space_xxs)
+            .class(lit(app.x.colors_open))
+            .on_press(Message::Color(crate::colors::ColorMsg::Strip)),
+            text::caption(fl!("color")),
+            widget::tooltip::Position::Bottom,
+        ))
         .push(
             button::icon(icon::from_name("pin-symbolic"))
                 .class(lit(pinned))
@@ -886,6 +999,13 @@ fn toolbar(app: &App) -> Element<'_, Message> {
         .into()
     };
     r = r.push(md);
+    if large {
+        r = r.push(
+            button::icon(icon::from_name("window-close-symbolic"))
+                .tooltip(fl!("close"))
+                .on_press(Message::CloseCard),
+        );
+    }
     let side = if app.narrow { sp.space_xxs } else { sp.space_s };
     container(r).padding([sp.space_xs, side]).into()
 }
@@ -987,6 +1107,9 @@ fn with_popup<'a>(app: &'a App, under: impl Into<Element<'a, Message>>) -> Eleme
 
 fn editor_pane(app: &App) -> Element<'_, Message> {
     let sp = theme::spacing();
+    // A large card is as tall as its note.
+    let large = app.card_open();
+    let height = if large { Length::Shrink } else { Length::Fill };
     let inner: Element<'_, Message> = match app
         .open_text()
         .filter(|_| !matches!(app.nav, Nav::Trash | Nav::Conflicts))
@@ -1014,20 +1137,21 @@ fn editor_pane(app: &App) -> Element<'_, Message> {
                     .highlight_with::<MarkdownHighlighter>((), highlight::format)
                     .padding(0)
                     .style(editor_style)
-                    .height(Length::Fill)
+                    .height(height)
                     .into()
             } else {
                 let area = widget::scrollable(
                     container(rich::view(
                         &app.open_body().unwrap_or_default(),
                         &app.x.images,
+                        app.things(true),
                     ))
                     .padding(cosmic::iced::Padding {
                         right: f32::from(sp.space_s),
                         ..cosmic::iced::Padding::ZERO
                     }),
                 )
-                .height(Length::Fill);
+                .height(height);
                 crate::keep_place::KeepPlace::new(area, app.open_place()).into()
             };
             let mut page = column::with_capacity(3).spacing(sp.space_s).push(
@@ -1048,7 +1172,7 @@ fn editor_pane(app: &App) -> Element<'_, Message> {
                     .padding([sp.space_xs, sp.space_m]),
             )
             .center_x(Length::Fill)
-            .height(Length::Fill);
+            .height(height);
             let layers: Element<'_, Message> = if page_text.is_some() {
                 page.into()
             } else {
@@ -1061,12 +1185,17 @@ fn editor_pane(app: &App) -> Element<'_, Message> {
             if app.x.tags_open {
                 col = col.push(crate::panels::tag_strip(app));
             }
+            if app.x.colors_open {
+                col = col.push(crate::colors::strip(app));
+            }
             let col = col.push(layers);
             let in_place = page_text.is_some();
             widget::dnd_destination(col, App::drop_mimes())
-                .on_finish(move |_, data, _, x, y| {
+                .on_finish(move |mime, data, _, x, y| {
                     if in_place {
-                        crate::app::PageMsg::dropped(&data, x, y)
+                        crate::app::PageMsg::dropped(&mime, data, x, y)
+                    } else if mime == scrap_core::MIME {
+                        Message::Scrap(crate::app::ScrapMsg::Dropped(data))
                     } else {
                         Message::Dropped(crate::app::paths_of_uri_list(&data))
                     }
@@ -1076,16 +1205,21 @@ fn editor_pane(app: &App) -> Element<'_, Message> {
     };
     container(inner)
         .width(Length::Fill)
-        .height(Length::Fill)
-        .class(theme::Container::custom(|t| {
+        .height(height)
+        .class(theme::Container::custom(move |t| {
             let c = t.cosmic();
             cosmic::iced::widget::container::Style {
                 background: Some(cosmic::iced::Background::Color(
                     c.primary(false).base.into(),
                 )),
                 border: cosmic::iced::Border {
-                    radius: c.corner_radii.radius_s.into(),
-                    ..Default::default()
+                    radius: if large {
+                        c.corner_radii.radius_m.into()
+                    } else {
+                        c.corner_radii.radius_s.into()
+                    },
+                    width: if large { 1.0 } else { 0.0 },
+                    color: c.primary(false).divider.into(),
                 },
                 ..Default::default()
             }

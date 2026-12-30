@@ -132,6 +132,12 @@ impl Vault {
     /// The file a note's `![[target]]` or `![](target)` names: a path below the vault or the note's folder, or a
     /// bare name found in the attachment folder, next to the note, or anywhere in the vault.
     pub fn find_attachment(&self, note_rel: &str, target: &str) -> Option<PathBuf> {
+        self.attachment_search(note_rel, target)?.find()
+    }
+
+    /// The search of [`Self::find_attachment`], for a thread that does not have the vault. `None` for a name that
+    /// leads nowhere.
+    pub fn attachment_search(&self, note_rel: &str, target: &str) -> Option<Search> {
         let target = target.trim().trim_start_matches("./");
         if target.is_empty() || !is_safe(target) || target.starts_with('/') {
             return None;
@@ -141,16 +147,27 @@ impl Vault {
         if !target.contains('/') {
             tries.insert(0, join_rel(&self.attachment_folder(note_rel), target));
         }
-        for rel in tries {
-            let p = self.abs(&rel);
-            if p.is_file() {
-                return Some(p);
-            }
+        Some(Search {
+            tries: tries.iter().map(|rel| self.abs(rel)).collect(),
+            anywhere: (!target.contains('/')).then(|| (self.root.clone(), target.to_string())),
+        })
+    }
+}
+
+/// Where a picture may be.
+pub struct Search {
+    tries: Vec<PathBuf>,
+    /// A bare name is also looked for in every folder below this one.
+    anywhere: Option<(PathBuf, String)>,
+}
+
+impl Search {
+    pub fn find(self) -> Option<PathBuf> {
+        if let Some(p) = self.tries.into_iter().find(|p| p.is_file()) {
+            return Some(p);
         }
-        if target.contains('/') {
-            return None;
-        }
-        find_named(&self.root, target)
+        let (root, name) = self.anywhere?;
+        find_named(&root, &name)
     }
 }
 

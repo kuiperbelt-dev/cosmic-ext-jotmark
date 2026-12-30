@@ -76,7 +76,7 @@ pub fn goto_line(content: &mut Content, line: usize) {
     });
 }
 
-/// What Enter does in the editor: continue a list item, or break the line, behind a picture or link.
+/// What Enter does in the editor: continue a list item, or break the line, behind a picture, card or link.
 pub fn enter_in(content: &mut Content) {
     leave_link(content);
     let cur = content.cursor();
@@ -99,7 +99,7 @@ pub fn enter_in(content: &mut Content) {
     }
 }
 
-/// Moves the caret out of a picture or a link, to where Enter may end the line.
+/// Moves the caret out of a picture, a card or a link, to where Enter may end the line.
 fn leave_link(content: &mut Content) {
     let cur = content.cursor();
     let at = cur.position;

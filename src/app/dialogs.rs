@@ -33,6 +33,7 @@ pub(super) fn leaves_the_keyboard(message: &Message) -> bool {
     matches!(
         message,
         Message::Pin
+            | Message::Color(crate::colors::ColorMsg::Set(_))
             | Message::ToggleMarkdown
             | Message::ToggleSidebar
             | Message::ToastUndo(..)
@@ -65,6 +66,12 @@ pub(super) fn closes_something(message: &Message) -> bool {
         | Message::Nav(_)
         | Message::Select(_)
         | Message::ToggleTags
+        | Message::Color(
+            crate::colors::ColorMsg::Strip
+            | crate::colors::ColorMsg::Set(_)
+            | crate::colors::ColorMsg::Add
+            | crate::colors::ColorMsg::Cancel,
+        )
         | Message::CloseSettings
         | Message::QuitCancel
         | Message::RetryAsked
@@ -211,6 +218,7 @@ impl App {
         use cosmic::Application;
         self.x.drawer.is_some()
             || self.x.tags_open
+            || self.x.colors_open
             || self.x.folder_edit.is_some()
             || self.dialog().is_some()
     }

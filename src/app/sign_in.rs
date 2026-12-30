@@ -3,10 +3,11 @@
 //! folder and the sync database stay, so nothing is copied again.
 
 use cosmic::app::Task;
+use cosmic_ext_log::{debug, error, warning};
 #[cfg(not(test))]
 use notes_sync::secret;
 
-use super::{App, Message, SyncMsg, focus_dialog, log};
+use super::{App, Message, SyncMsg, focus_dialog};
 use crate::fl;
 use crate::syncing::{Account, Fail, Remote};
 
@@ -87,7 +88,11 @@ impl App {
             return Task::none();
         };
         if let Err(f) = r {
-            log(&format!("the new password was not taken: {}", f.code()));
+            warning!(
+                "sign-in-failed",
+                "the new password was not taken: {}",
+                f.code()
+            );
             s.busy = false;
             s.error = Some(connect_error(&f));
             return Task::none();
@@ -128,7 +133,10 @@ impl App {
         r: Result<(), String>,
     ) -> Task<Message> {
         if r.is_err() {
-            log("the password could not be stored in the keyring");
+            error!(
+                "keyring-failed",
+                "the password could not be stored in the keyring"
+            );
             if let Some(s) = self.s.sign_in.as_mut().filter(|s| s.account == account) {
                 s.busy = false;
                 s.error = Some(fl!("webdav-keyring-failed"));
@@ -138,7 +146,7 @@ impl App {
         if self.account().as_ref() != Some(&account) {
             return Task::none();
         }
-        log("the account has a new password");
+        debug!("notes", "the account has a new password");
         self.s.sign_in = None;
         (self.s.refused, self.s.retry_at) = (0, None);
         self.s.status = Some(crate::syncing::Status::Syncing);

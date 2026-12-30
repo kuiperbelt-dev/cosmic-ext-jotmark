@@ -1,8 +1,10 @@
 //! A note file split into its frontmatter and its body.
 //!
 //! The frontmatter stays a list of raw lines. Reading looks at the keys this app knows and ignores
-//! the rest; changing `pinned` edits only that line, so every other key, its order, comments and
+//! the rest; changing `pinned` or `color` edits only that line, so every other key, its order, comments and
 //! quoting come back unchanged.
+
+use crate::NoteColor;
 
 /// Whether the lines between two fences are frontmatter, and not text between two rules: each is blank, a comment,
 /// indented, an item of the list under a key, or a key, and the first that says something is a key. Two fences with
@@ -189,30 +191,45 @@ impl Document {
 
     /// Sets or clears `pinned`. Unpinning removes the line, so a note never pinned has no `pinned` key.
     pub fn set_pinned(&mut self, pinned: bool) {
+        self.set_line("pinned", pinned.then(|| "pinned: true".to_string()));
+    }
+
+    /// The `color` key: a name, or `"#rrggbb"`, which YAML wants in quotes.
+    pub fn color(&self) -> Option<NoteColor> {
+        let v = self.scalar("color")?;
+        let quote = v.chars().next().filter(|c| matches!(c, '"' | '\''));
+        let text = match quote {
+            Some(q) => v[1..].split(q).next(),
+            None => v.split_whitespace().next(),
+        };
+        NoteColor::read(text?)
+    }
+
+    pub fn set_color(&mut self, color: Option<NoteColor>) {
+        self.set_line("color", color.map(NoteColor::front_line));
+    }
+
+    /// Puts `new` in place of the top-level line of `key`, or after the others when there is none. `None` takes the
+    /// line out, and the frontmatter when nothing else is left.
+    fn set_line(&mut self, key: &str, new: Option<String>) {
         let at = self
             .front_lines()
             .iter()
-            .position(|l| l.strip_prefix("pinned").is_some_and(|r| r.starts_with(':')));
-        match (pinned, at) {
-            (true, Some(i)) => {
-                if let Some(f) = self.front.as_mut() {
-                    f[i] = "pinned: true".to_string();
-                }
+            .position(|l| l.strip_prefix(key).is_some_and(|r| r.starts_with(':')));
+        if at.is_none() && new.is_none() {
+            return;
+        }
+        let front = self.front.get_or_insert_with(Vec::new);
+        match (at, new) {
+            (Some(i), Some(line)) => front[i] = line,
+            (Some(i), None) => {
+                front.remove(i);
             }
-            (true, None) => {
-                self.front
-                    .get_or_insert_with(Vec::new)
-                    .push("pinned: true".to_string());
-            }
-            (false, Some(i)) => {
-                if let Some(f) = self.front.as_mut() {
-                    f.remove(i);
-                    if f.is_empty() {
-                        self.front = None;
-                    }
-                }
-            }
-            (false, None) => {}
+            (None, Some(line)) => front.push(line),
+            (None, None) => {}
+        }
+        if front.is_empty() {
+            self.front = None;
         }
     }
 
@@ -319,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_keys_survive_a_pin_change() {
+    fn unknown_keys_survive_a_change_of_pin_or_color() {
         let t = "---\naliases: [one, \"two\"]\n# a comment\ncreated:   2026-12-01T10:00:00\ncustom:\n  nested: 1\n---\nBody\n";
         let mut d = Document::parse(t);
         assert!(!d.pinned());
@@ -329,6 +346,12 @@ mod tests {
             "---\naliases: [one, \"two\"]\n# a comment\ncreated:   2026-12-01T10:00:00\ncustom:\n  nested: 1\npinned: true\n---\nBody\n"
         );
         d.set_pinned(false);
+        assert_eq!(d.render(), t);
+        // Without quotes, YAML takes the shade for a comment.
+        d.set_color(Some(NoteColor::Own([0x8a, 0x5c, 0x0f])));
+        assert!(d.render().contains("\ncolor: \"#8a5c0f\"\n---\n"));
+        assert_eq!(d.color(), Some(NoteColor::Own([0x8a, 0x5c, 0x0f])));
+        d.set_color(None);
         assert_eq!(d.render(), t);
     }
 

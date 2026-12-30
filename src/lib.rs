@@ -6,6 +6,8 @@
 mod say;
 pub mod address;
 pub mod app;
+pub mod card_view;
+pub mod cards;
 pub mod caret;
 pub mod carried;
 pub mod cli;
@@ -15,9 +17,13 @@ mod clip_read;
 #[path = "../vendor/smithay-clipboard/src/wait.rs"]
 mod clipboard_wait;
 pub mod clock;
+pub mod colors;
+pub mod cut_text;
 pub mod editing;
 pub mod fl;
 pub mod folder_view;
+mod frame;
+pub mod grid;
 pub mod highlight;
 pub mod history;
 pub mod import_view;
@@ -27,6 +33,7 @@ pub mod keymap;
 pub mod keys;
 mod leave;
 pub mod listing;
+pub mod note_cards;
 pub mod page_view;
 pub mod panels;
 mod pending;
@@ -36,6 +43,8 @@ pub mod quick;
 mod reveal;
 pub mod rich;
 pub mod settings;
+mod sizable;
+mod sorting;
 pub mod sync_view;
 pub mod syncing;
 pub mod text;
@@ -49,11 +58,6 @@ pub const OLD_APP_ID: &str = "io.github.prestonbrown.cosmic_ext_jotmark";
 
 /// The name shown in the window, the launcher entry and the About text. The .desktop and metainfo files carry it too.
 pub const DISPLAY_NAME: &str = "Jotmark";
-
-/// UTC time of day with milliseconds, for log lines.
-pub fn clock() -> String {
-    chrono::Utc::now().format("%H:%M:%S%.3f").to_string()
-}
 
 /// Where the app keeps what is not a note or a setting: `~/.local/state/cosmic-ext-jotmark`.
 pub fn state_dir() -> Option<std::path::PathBuf> {

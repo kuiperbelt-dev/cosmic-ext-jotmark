@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use crate::lines::Line;
 use crate::pieces::{Piece, PieceKind, pieces};
-use crate::read::{Item, LineKind, Syntax};
+use crate::read::{Align, Item, LineKind, Syntax};
 
 /// How much of a line's Markdown is on show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +69,14 @@ pub struct Style {
     pub mark: bool,
 }
 
+/// Where a cell is in the row of a table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InTable {
+    pub column: usize,
+    pub columns: usize,
+    pub align: Align,
+}
+
 /// A line as it is shown.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shown {
@@ -77,6 +85,8 @@ pub struct Shown {
     pub spans: Vec<(Range<usize>, Style)>,
     /// The bullet, number or box is drawn, not written.
     pub lead: bool,
+    /// For a cell of a table.
+    pub cell: Option<InTable>,
     /// The parts of the source on show: where each starts there, where in `text`, and its length.
     map: Vec<(usize, usize, usize)>,
 }
@@ -169,16 +179,52 @@ impl Writer<'_> {
     }
 }
 
-/// A stretch of a line as it is shown, such as a table cell.
+/// A stretch of a line as it is shown.
 pub fn show_part(line: &str, within: Range<usize>, style: Style, syntax: &Syntax) -> Shown {
+    part(line, within, Reveal::Hidden, style, syntax)
+}
+
+fn part(line: &str, within: Range<usize>, reveal: Reveal, style: Style, syntax: &Syntax) -> Shown {
     let mut w = Writer {
         line,
-        reveal: Reveal::Hidden,
+        reveal,
         out: Shown::default(),
     };
     let inside = pieces(line, within.clone(), syntax);
     w.text(within, &inside, style);
     w.out
+}
+
+/// The text of a cell of a table, which is all behind the start of `own`, with its places at those that `place` gives.
+pub(crate) fn show_cell(
+    own: &Line,
+    reveal: Reveal,
+    is_head: bool,
+    syntax: &Syntax,
+    place: &dyn Fn(usize) -> usize,
+) -> Shown {
+    let (text, within) = (own.text(), own.prefix()..own.text().len());
+    let style = Style {
+        bold: is_head,
+        ..Style::default()
+    };
+    let mut out = part(text, within.clone(), reveal, style, syntax);
+    let mut map = Vec::with_capacity(out.map.len().max(1));
+    for (from, at, len) in out.map {
+        // A bar has a backslash before it in the line, so a new part begins with each.
+        let ends = text[from..from + len].match_indices('|').map(|(i, _)| i);
+        let mut start = 0;
+        for end in ends.filter(|i| *i > 0).chain([len]) {
+            let bar = usize::from(text[from + start..].starts_with('|'));
+            map.push((place(from + start) + bar, at + start, end - start));
+            start = end;
+        }
+    }
+    if map.is_empty() {
+        map.push((place(within.start), 0, 0));
+    }
+    out.map = map;
+    out
 }
 
 /// The shown form of a line.

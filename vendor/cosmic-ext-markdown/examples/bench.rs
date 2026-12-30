@@ -12,9 +12,10 @@ use cosmic::iced::Length;
 use cosmic::iced::advanced::text::LineHeight;
 use cosmic::iced::keyboard::key::Named;
 use cosmic::iced::widget::text_editor as old;
+use cosmic::iced::{Event, mouse};
 use cosmic::widget::{Id, container, text};
 use cosmic_ext_markdown::{Action, Content, Editor, Pos, Syntax};
-use stage::{App, Stage, Times, letter, named};
+use stage::{App, Stage, Times, letter, named, to};
 
 const NOTE: &str = include_str!("demo/note.md");
 
@@ -170,12 +171,31 @@ fn moves(name: &str, text: &str, line: usize, below: usize) {
     );
 }
 
+/// Turning the wheel through a note of long tables, and Down through their rows.
+fn tables() {
+    let row_of = |i: usize| format!("| Tile {i} | **{i}**.50 | a note on [it](https://x.org) |\n");
+    let rows: String = (0..60).map(row_of).collect();
+    let table = format!("## Costs\n\n| Item | Price | Note |\n| --- | ---: | --- |\n{rows}\n");
+    let id = Id::unique();
+    let mut s = stage(New(Content::with_text(&table.repeat(40)), id.clone(), ""));
+    s.focus(id);
+    s.turn(&[to(100.0, 100.0)]);
+    println!("a note of 40 tables with 60 rows each");
+    let delta = mouse::ScrollDelta::Lines { x: 0.0, y: -3.0 };
+    let wheel = Event::Mouse(mouse::Event::WheelScrolled { delta });
+    let turns = (0..300).map(|_| s.turn(std::slice::from_ref(&wheel)));
+    row("wheel", turns.collect());
+    let downs = (0..200).map(|_| s.turn(&[named(Named::ArrowDown)]));
+    row("Down", downs.collect());
+}
+
 fn main() {
     // The first round loads the fonts.
     let warm = Id::unique();
     let mut s = stage(New(Content::with_text(NOTE), warm.clone(), ""));
     s.focus(warm);
     s.turn(&[letter("x")]);
+    tables();
     for lines in [50, 5000] {
         let text = note(lines);
         let all: Vec<&str> = text.lines().collect();

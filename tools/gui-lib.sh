@@ -51,7 +51,7 @@ gui_init() {
 # app_start LOGFILE [args...]: starts the app on the demo vault in the virtual desktop.
 app_start() {
     local log=$1; shift
-    env -i PATH="$PATH" HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share" \
+    env -i KUIPERBELT_LOG=stderr PATH="$PATH" HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share" \
         XDG_CACHE_HOME="$HOME_DIR/.cache" XDG_RUNTIME_DIR="$HOME_DIR/run" WAYLAND_DISPLAY="$SOCK" \
         DBUS_SESSION_BUS_ADDRESS="$VD_BUS" \
         COSMIC_DISABLE_DIRECT_SCANOUT=1 "$BIN" --vault "$VAULT" "$@" > "$log" 2>&1 &

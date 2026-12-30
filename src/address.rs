@@ -68,7 +68,7 @@ mod tests {
             ("file:///home/ann/x", None, false),
             ("javascript:alert(1)", None, false),
             ("smb://host/x", None, false),
-            ("made-up://org.example.Todo/milk", None, false),
+            ("scrap://org.example.Todo/milk", None, false),
             ("/home/ann/x", None, false),
             ("../x.desktop", None, false),
             ("-h", None, false),

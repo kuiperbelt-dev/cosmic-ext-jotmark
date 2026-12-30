@@ -10,6 +10,10 @@ Write it down before you forget it. Just a simple note-taking app with some clou
 
 The files are Markdown, which is plain text with a few signs for headings, lists and links. Obsidian can open the same folder. You can bring your notes over from Google Keep, and sync them with Nextcloud or another WebDAV server.
 
+View your notes as a list or as cards, give them colors, and put them in the order you like. Copy a reminder in [Listastic](https://github.com/kuiperbelt-dev/cosmic-ext-listastic) and paste it into a note: it stays live, so you can check it off there or here. Other apps can offer such cards too; [Scrap](https://github.com/kuiperbelt-dev/scrap) says how.
+
+![Notes shown as cards in several colors](docs/images/cards.png)
+
 ## Install
 
 Add my package source once, and you get updates with the rest of your system:
@@ -56,7 +60,7 @@ To sync with Nextcloud, make an app password there under **Personal settings > S
 
 ## Known limits
 
-- A table shows its Markdown while you are in it.
+- Live cards of reminders need Listastic to be open.
 - One server account, for one notes folder. It syncs while the Jotmark window is open.
 - Google Keep is imported from an export, not synced.
 - If you restore the synced folder from a backup, read [this part of the manual](docs/MANUAL.md#restoring-from-a-backup) first.

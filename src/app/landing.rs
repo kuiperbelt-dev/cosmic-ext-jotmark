@@ -1,10 +1,11 @@
-//! A paste from the moment it is asked for until it is in the note. The clipboard's owner can take seconds, and the
-//! person goes on meanwhile.
+//! A paste from the moment it is asked for until it is in the note. The clipboard's owner, or the app that makes a
+//! card, can take seconds, and the person goes on meanwhile.
 
 use cosmic::app::Task;
+use cosmic_ext_log::warning;
 
 use super::page::PageMsg;
-use super::{App, Message, log};
+use super::{App, Message, ScrapMsg};
 use crate::fl;
 use crate::pending::kept;
 
@@ -35,7 +36,9 @@ impl App {
     /// What a paste that was asked for as `id` has come to.
     pub(super) fn arrived(&mut self, id: u64, message: Message) -> Task<Message> {
         match message {
-            Message::PasteSlow => {
+            // The app is asked for a card; its answer is the paste.
+            Message::Scrap(ScrapMsg::Offered(offer)) => return self.ask_for_card(offer, id),
+            Message::PasteSlow | Message::Scrap(ScrapMsg::NothingForCard) => {
                 self.desk.forget_paste(id);
                 return self.on_message(message);
             }
@@ -50,7 +53,7 @@ impl App {
             if self.x.paste_off == Some(id) {
                 return Task::none();
             }
-            log("a paste came for a note that is not open");
+            warning!("paste-lost", "a paste came for a note that is not open");
             self.desk.forget_paste(id);
             return self.small_failure(fl!("paste-note-left"));
         };

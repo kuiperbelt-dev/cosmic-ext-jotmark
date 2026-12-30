@@ -23,11 +23,14 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::merge::merge3;
-use crate::provider::{self, Cond, Entry, Listing, Provider, is_synced, is_under, same_etag};
+use crate::provider::{
+    self, Cond, Entry, Listing, Provider, is_listed, is_synced, is_under, same_etag,
+};
 use crate::store::{Base, Conflict, ConflictKind, Journal, MergeRecord, Store};
 
 mod actions;
 mod markers;
+mod order;
 mod safety;
 
 pub use markers::REMOTE_MARKER;
@@ -400,7 +403,12 @@ impl<P: Provider> Engine<P> {
         let listing = match self.remote.list(token.as_deref())? {
             Some(mut l) => {
                 self.run.fresh_listing = true;
-                l.files.retain(|p, _| is_synced(p));
+                l.files.retain(|p, _| is_listed(p));
+                // Kept apart, so that no rule about notes ever counts or moves it.
+                let order = l.files.remove(notes_core::order::FILE);
+                if !l.unlisted.iter().any(String::is_empty) {
+                    self.run.order_there = Some(order.map(|e| e.etag));
+                }
                 if l.unlisted.is_empty() {
                     self.store.set_meta("full_at", Some(&now().to_string()))?;
                 }
@@ -449,7 +457,7 @@ impl<P: Provider> Engine<P> {
         self.check_conditions()?;
         self.check_server()?;
         let mut report = Report::default();
-        let r = self.passes(&mut report);
+        let r = self.passes(&mut report).and_then(|()| self.sync_order());
         // Whatever stopped the run, the folder changed if it wrote anything: a backup taken now
         // must read as older than the database. A test stop stands for a crash and writes nothing.
         if self.steps > 0 && !matches!(r, Err(Error::Stopped)) {

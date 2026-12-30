@@ -1,5 +1,6 @@
 //! Renaming the open note (with its links and an undo) and editing its tags.
 
+use cosmic_ext_log::{debug, error};
 use std::time::Duration;
 
 use cosmic::app::Task;
@@ -9,7 +10,7 @@ use notes_core::folders::moved;
 
 use super::extras::Untagged;
 use super::unsaved::Why;
-use super::{App, Message, Nav, log};
+use super::{App, Message, Nav};
 use crate::fl;
 
 /// A tag as the user typed it, made safe for `#tag` and the `tags:` list: no leading `#`, no spaces or brackets.
@@ -76,7 +77,7 @@ impl App {
             Ok(r) => {
                 self.x.rename_input = None;
                 let links = r.edits.len();
-                log(&format!("note renamed, {links} notes rewritten"));
+                debug!("notes", "note renamed, {links} notes rewritten");
                 self.desk.moved(&r.old, &r.new);
                 let showing = showing.map(|s| moved(&s, &r.old, &r.new));
                 self.refresh_list();
@@ -102,7 +103,7 @@ impl App {
                 Task::none()
             }
             Err(e) => {
-                log("renaming failed");
+                error!("rename-failed", "renaming failed");
                 self.x.rename_input = None;
                 self.say_refused(&Why::of(&e))
             }
@@ -119,7 +120,7 @@ impl App {
         let showing = self.open_rel().map(str::to_string);
         match self.vault.undo_rename(&r) {
             Ok(skipped) => {
-                log(&format!("rename undone, {skipped} notes left as they were"));
+                debug!("notes", "rename undone, {skipped} notes left as they were");
                 self.desk.moved(&r.new, &r.old);
                 self.refresh_list();
                 let back = match showing {
@@ -131,7 +132,7 @@ impl App {
                 Task::none()
             }
             Err(_) => {
-                log("undoing the rename failed");
+                error!("rename-failed", "undoing the rename failed");
                 self.timed_toast(Toast::new(fl!("rename-undo-failed")))
             }
         }
@@ -151,6 +152,7 @@ impl App {
     }
 
     pub(super) fn toggle_tags(&mut self) -> Task<Message> {
+        self.x.colors_open = false;
         self.x.tags_open = !self.x.tags_open;
         if self.x.tags_open {
             widget::text_input::focus(self.x.tag_id.clone())

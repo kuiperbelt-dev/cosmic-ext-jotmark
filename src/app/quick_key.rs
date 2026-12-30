@@ -1,12 +1,13 @@
 //! The window's side of the Quick Note key: the offer on first run and the row in Settings.
 
+use cosmic_ext_log::warning;
 use std::time::Duration;
 
 use cosmic::app::Task;
 use cosmic::cosmic_config::CosmicConfigEntry;
 use cosmic::widget::toaster::Toast;
 
-use super::{App, Message, log};
+use super::{App, Message};
 use crate::fl;
 use crate::keys::{self, Installed, Setup, State};
 
@@ -54,8 +55,8 @@ impl App {
             }
             Ok(Installed::AlreadyBound) => fl!("quick-key-bound"),
             Ok(Installed::Refused(_)) => fl!("quick-key-taken"),
-            Err(why) => {
-                log(&format!("the Quick Note key could not be set: {why}"));
+            Err(_) => {
+                warning!("quick-key-failed", "the Quick Note key could not be set");
                 fl!("quick-key-failed")
             }
         };
@@ -68,8 +69,11 @@ impl App {
         };
         let said = match keys::remove(&setup) {
             Ok(_) => fl!("quick-key-removed"),
-            Err(why) => {
-                log(&format!("the Quick Note key could not be removed: {why}"));
+            Err(_) => {
+                warning!(
+                    "quick-key-failed",
+                    "the Quick Note key could not be removed"
+                );
                 fl!("quick-key-failed")
             }
         };

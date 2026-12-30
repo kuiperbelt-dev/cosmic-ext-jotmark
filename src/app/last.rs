@@ -88,12 +88,6 @@ impl App {
         move |id| Message::ToastExpired(of, id)
     }
 
-    pub(super) fn small_failure(&mut self, text: String) -> Task<Message> {
-        #[cfg(test)]
-        self.x.said.push(text.clone());
-        self.timed_toast(Toast::new(text).duration(Duration::from_secs(5)))
-    }
-
     /// Shows a toast that goes by itself. Its cross and its end are two messages: only a person's press can move the
     /// keyboard.
     pub(super) fn timed_toast(&mut self, toast: Toast<Message>) -> Task<Message> {

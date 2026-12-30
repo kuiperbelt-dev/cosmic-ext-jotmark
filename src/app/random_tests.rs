@@ -32,7 +32,7 @@ const NOTES: [&str; 4] = [
     "Garden/Plan.md",
     "Garden/Odd.md",
 ];
-const ODD: &str = "---\nx: 1\n---\nWindows line\r\n**bold** and [[Plan|the plan]]\r\n\r\n1. a\r\n2. b\r\n   - [ ] c\r\n\r\n```\ncode  \n```\n![[none.png]]\r\n| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n[Buy milk](https://example.org/milk)\r\nlast";
+const ODD: &str = "---\nx: 1\n---\nWindows line\r\n**bold** and [[Plan|the plan]]\r\n\r\n1. a\r\n2. b\r\n   - [ ] c\r\n\r\n```\ncode  \n```\n![[none.png]]\r\n| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n[Buy milk](scrap://org.example.Todo/milk)\r\nlast";
 
 struct Run {
     dir: tempfile::TempDir,

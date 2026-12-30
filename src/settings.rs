@@ -20,6 +20,12 @@ pub struct Config {
     pub quick_folders: std::collections::BTreeMap<String, String>,
     /// Notes open in the editor that is written in where it is read.
     pub new_editor: bool,
+    /// Notes are on show as cards, not as a list.
+    pub cards: bool,
+    /// Notes are in the person's own order, not newest first.
+    pub my_order: bool,
+    /// The colors that the person made, as `#rrggbb`, the oldest first.
+    pub own_colors: Vec<String>,
 }
 
 impl Default for Config {
@@ -33,6 +39,9 @@ impl Default for Config {
             quick_note_key_answered: false,
             quick_folders: Default::default(),
             new_editor: true,
+            cards: false,
+            my_order: false,
+            own_colors: Vec::new(),
         }
     }
 }

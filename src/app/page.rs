@@ -12,9 +12,14 @@ use cosmic::iced::clipboard::mime::AllowedMimeTypes;
 use cosmic::iced::{Point, Rectangle};
 use cosmic_ext_markdown::clipboard::{self, Offer};
 use cosmic_ext_markdown::{Action, CaretPlace, Clip, Command, Edit, EditLink, Formatted};
+use notes_core::drawn_table;
+use scrap_core::MIME;
 
+use super::ScrapMsg;
 use super::dialogs::{Keyboard, focus_dialog};
 use super::images::MIMES;
+use super::paste_card;
+use super::scrap::{WithCards, cards_in};
 use super::{App, ClipImage, MenuAction, Message, Nav, write_config};
 use crate::caret::Caret;
 use crate::rich::Link;
@@ -30,23 +35,35 @@ pub enum PageMsg {
     /// The clipboard has text for the note, or nothing.
     Pasted(Option<Edit>),
     Open(Link),
+    /// The picture in the line with this id was dragged to a width, or back to its own.
+    SizePicture(u64, Option<u32>),
     EditLink(EditLink),
     LinkText(String),
     LinkAddress(String),
     LinkSave,
     LinkCancel,
     /// Something was dropped at a point of the window.
-    Dropped(Vec<PathBuf>, Point),
+    Dropped(Dropped, Point),
     /// The same with the point in the editor, when it was over it.
-    Landed(Vec<PathBuf>, Option<Point>),
+    Landed(Dropped, Option<Point>),
     /// An action in the text of a deleted note, which is only read.
     Deleted(Action),
 }
 
+#[derive(Clone, Debug)]
+pub enum Dropped {
+    Card(Vec<u8>),
+    Files(Vec<PathBuf>),
+}
+
 impl PageMsg {
-    pub fn dropped(data: &[u8], x: f64, y: f64) -> Message {
-        let files = super::paths_of_uri_list(data);
-        Message::Page(PageMsg::Dropped(files, Point::new(x as f32, y as f32)))
+    pub fn dropped(mime: &str, data: Vec<u8>, x: f64, y: f64) -> Message {
+        let what = if mime == MIME {
+            Dropped::Card(data)
+        } else {
+            Dropped::Files(super::paths_of_uri_list(&data))
+        };
+        Message::Page(PageMsg::Dropped(what, Point::new(x as f32, y as f32)))
     }
 }
 
@@ -82,6 +99,22 @@ impl AllowedMimeTypes for Words {
     }
 }
 
+struct CardBytes(Vec<u8>);
+
+impl TryFrom<(Vec<u8>, String)> for CardBytes {
+    type Error = ();
+
+    fn try_from((bytes, _): (Vec<u8>, String)) -> Result<Self, ()> {
+        Ok(CardBytes(bytes))
+    }
+}
+
+impl AllowedMimeTypes for CardBytes {
+    fn allowed() -> std::borrow::Cow<'static, [String]> {
+        vec![MIME.to_string()].into()
+    }
+}
+
 /// Goes on with what a read found, or says that the owner did not hand it over.
 pub(super) fn on_found<T: Send + 'static>(
     read: cosmic::iced::Task<Found<T>>,
@@ -93,9 +126,30 @@ pub(super) fn on_found<T: Send + 'static>(
     })
 }
 
-/// Reads the best of what the clipboard has: text with its looks, or a picture.
-pub(super) fn read_clipboard() -> Task<Message> {
-    read_words_or_picture(read_text).map(cosmic::Action::App)
+/// Reads the best of what the clipboard has: a card, Markdown with cards, one value another app makes a card of
+/// (when `for_card`), text with its looks, a picture.
+pub(super) fn read_clipboard(for_card: bool) -> Task<Message> {
+    let read = on_found(read_data::<CardBytes>(), move |card| {
+        if let Some(CardBytes(bytes)) = card {
+            return cosmic::iced::Task::done(Message::PastedCard(bytes));
+        }
+        on_found(read_data::<WithCards>(), move |markdown| {
+            if let Some(WithCards(markdown)) = markdown {
+                return cosmic::iced::Task::done(Message::PastedText(Some(markdown)));
+            }
+            if !for_card {
+                return read_words_or_picture(read_text);
+            }
+            paste_card::read_offer(false).then(|offer| match offer {
+                Err(TooSlow) => cosmic::iced::Task::done(Message::PasteSlow),
+                Ok(Some(offer)) if paste_card::one_value(&offer.text) => {
+                    cosmic::iced::Task::done(Message::Scrap(ScrapMsg::Offered(offer)))
+                }
+                Ok(_) => read_words_or_picture(read_text),
+            })
+        })
+    });
+    paste_card::file_or(read).map(cosmic::Action::App)
 }
 
 /// Takes `text` when the clipboard has words, else its picture.
@@ -158,6 +212,11 @@ fn text_edit(own: Option<Vec<u8>>, html: Option<Vec<u8>>, plain: Option<Vec<u8>>
     let plain = plain.map(text).unwrap_or_default();
     match html {
         Some(html) => Some(Edit::PasteFormatted(Arc::new(Formatted { html, plain }))),
+        // Without HTML in it `OnePage` looks for drawn tables, where the text goes into no code.
+        None if drawn_table::to_markdown(&plain).is_some() => {
+            let html = Vec::new();
+            Some(Edit::PasteFormatted(Arc::new(Formatted { html, plain })))
+        }
         None => (!plain.is_empty()).then(|| Edit::Paste(Arc::new(plain))),
     }
 }
@@ -284,6 +343,9 @@ impl App {
                 return self.edit_page(|t| t.perform(Action::Edit(edit)));
             }
             PageMsg::Open(link) => return self.on_link(link),
+            PageMsg::SizePicture(id, width) => {
+                return self.edit_page(|t| t.size_picture(id, width));
+            }
             PageMsg::EditLink(link) => {
                 self.popup = None;
                 self.x.link = Some(LinkForm {
@@ -342,7 +404,10 @@ impl App {
                     t.go_to_point(x, y);
                     self.keyboard = Keyboard::Note;
                 }
-                let put = self.dropped(what);
+                let put = match what {
+                    Dropped::Card(bytes) => self.put_card(&bytes),
+                    Dropped::Files(paths) => self.dropped(paths),
+                };
                 return Task::batch([put, self.give_back()]);
             }
             PageMsg::Deleted(action) => {
@@ -362,7 +427,7 @@ impl App {
         save
     }
 
-    /// Text from the clipboard, as Markdown.
+    /// Text from the clipboard or a card, as Markdown.
     pub(super) fn paste_text(&mut self, text: String) -> Task<Message> {
         self.edit_page(|t| t.perform(Action::Edit(Edit::Paste(Arc::new(text)))))
     }
@@ -407,14 +472,36 @@ impl App {
         }
     }
 
-    /// What is copied, in every format, with the picture when that is all that is selected.
+    /// What is copied, in every format: with the cards written out for other apps, the card itself when it is all
+    /// that is selected, and the picture when that is.
     pub(super) fn to_copy(&self, clip: Clip) -> Offer {
         let whole = self.page().is_some_and(OnePage::selects_whole_lines);
         let markdown = clip.markdown.clone();
-        let mut offer = Offer::from(clip);
+        let mut plain: Vec<String> = clip.plain.split('\n').map(String::from).collect();
+        let cards = cards_in(&markdown, &self.x.cards);
+        let written: Vec<&str> = markdown.split('\n').collect();
+        let mut from = 0;
+        for (line, _, card) in &cards {
+            // The plain text has a line for each card, in the same order. Another line can end in the same words.
+            let words = written.get(*line).and_then(|l| crate::text::plain_line(l));
+            let Some(place) = words.and_then(|w| plain[from..].iter().position(|l| *l == w)) else {
+                continue;
+            };
+            plain[from + place] = card.to_text(self.h24);
+            from += place + 1;
+        }
+        let mut offer = Offer::from(Clip {
+            plain: plain.join("\n"),
+            ..clip
+        });
         let line = markdown.trim_end_matches('\n');
-        if !whole || line.contains('\n') {
+        if !whole || line.contains('\n') || line.is_empty() {
             return offer;
+        }
+        if let [(_, _, card)] = cards.as_slice()
+            && let Ok(json) = card.write()
+        {
+            offer = offer.with(MIME, json.into_bytes());
         }
         if let Some(Drawn::Picture { target, .. }) = drawn(line)
             && let Some(path) = self

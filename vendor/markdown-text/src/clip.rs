@@ -39,6 +39,9 @@ struct Copied {
 impl Document {
     /// The selection for the clipboard. Its Markdown is what [`copy`](Document::copy) gives.
     pub fn clip(&self) -> Option<Clip> {
+        if let Some(cell) = self.open_cell() {
+            return cell.inner.clip();
+        }
         let markdown = self.copy()?;
         let first = self.selection()?.0.line;
         let texts: Vec<&str> = markdown

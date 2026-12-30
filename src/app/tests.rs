@@ -553,3 +553,16 @@ fn a_double_click_or_a_held_key_deletes_one_note() {
     assert!(!held_delete(&Key::Named(Named::Delete), false));
     assert!(!held_delete(&Key::Named(Named::ArrowDown), true));
 }
+
+#[test]
+fn closing_a_large_card_saves_what_was_typed() {
+    let (dir, mut app) = app();
+    app.config.cards = true;
+    let _ = app.update(Message::Select("Garden/Plan.md".into()));
+    type_text(&mut app, "X");
+    let _ = app.update(Message::CloseCard);
+    assert_eq!(
+        read(&dir, "Garden/Plan.md"),
+        before_title("X", "Plan") + "\n"
+    );
+}

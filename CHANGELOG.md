@@ -1,5 +1,33 @@
 # Jotmark changelog
 
+## 0.2.0 (2026-12-30)
+
+- Give a note a color: right-click it, or use the round button above the note. There are eight colors, and room for
+  six of your own. Cards show it as their outline, the list as a bar at the left.
+- Notes imported from Google Keep keep their color.
+- Notes can be shown as cards as well as in a list: **View > Cards**, or the button by the list's title.
+- Put notes in your own order: drag a note or card to another place, choose **View > My order**, or press the second
+  button by the list's title. Alt+Up and Alt+Down move the selected note. The order syncs with your notes.
+- Buttons and spacing follow the density set in COSMIC.
+- Check boxes in a note are easier to hit, and at Compact they no longer touch the text.
+- A note that begins with a picture is listed under its first words, or as "Picture", and no longer under a file name
+  or web address.
+- Paste a table from a terminal, drawn with lines, and it becomes a real table.
+- Drag the lower right corner of a picture to resize it. The width is kept in the note, in the way Obsidian writes it;
+  double-click the corner for the normal size.
+- The search button at the top of a narrow window is shown whole.
+- Undo after a merge and Keep two notes for a conflict are buttons.
+- Paste a reminder or another thing from an app that offers cards, and the note shows it live: check it off
+  there or here. The note keeps one ordinary Markdown link.
+- Copy text that has such a card in it, and other apps get a readable line in place of the link, such as
+  "Buy milk (Dec 26, 7:00 PM)".
+- Cards of other apps can show pictures, progress and a date you can change.
+- A card's buttons are on its line. You need not open the card for them.
+- An open card says which app it belongs to.
+- Write right in the cells of a table: it stays a table, and Tab goes to the next cell. **Format > Table** makes a
+  table, and adds or deletes rows and columns.
+- In the earlier editor's Markdown view, a spreadsheet cell is pasted as its text, not as a picture of it.
+
 ## 0.1.3 (2026-12-28)
 
 - **+ New** is at the top of the list now.
@@ -7,6 +35,7 @@
 
 ## 0.1.2 (2026-12-28)
 
+- Notes without a heading are listed by their first line.
 - Notes now look finished while you write: no Markdown signs, and you write right in the note. Buttons, menus and
   keys format the text, and Markdown that you type, such as `**bold**` or `# `, becomes formatting. Tables still
   show their Markdown while you are in them.

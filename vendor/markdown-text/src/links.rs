@@ -8,7 +8,6 @@ use crate::history::Run;
 use crate::inline::{CODE, Letter, Letters};
 use crate::lines::Pos;
 use crate::pieces::{Link, Piece, PieceKind, pieces, title};
-use crate::read::LineKind;
 
 /// A link as an app shows it in two fields, to be handed back to [`Document::set_link`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,13 +209,6 @@ impl Document {
         let (_, _, r) = self.words_to_link().filter(|_| self.can_link())?;
         let label = self.label(text, r.clone());
         Some(make(r, label, String::new(), EditKind::New))
-    }
-
-    fn in_table(&self, line: usize) -> bool {
-        matches!(
-            self.lines()[line].kind(),
-            LineKind::TableHead | LineKind::TableRow
-        )
     }
 
     /// The link that holds the caret or the selection, in a cell of a table too.

@@ -1,8 +1,9 @@
 //! What goes by the app id, under [`crate::APP_ID`] and under [`crate::OLD_APP_ID`]: the settings and the data folder
 //! (with the sync records), a saved password, and a window of the earlier version that is still open.
 //!
-//! Folders with the package's name (drafts, unsaved text, caches) are the same for both.
+//! Folders with the package's name (drafts, unsaved text, the card cache) are the same for both.
 
+use cosmic_ext_log::warning;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -30,9 +31,9 @@ pub fn use_old_folders() {
 /// the old ones, so that no new folder stops a later start from trying again.
 pub fn take_over() {
     if let Carried::Failed(e) = carry(&home_folders(crate::OLD_APP_ID, crate::APP_ID)) {
-        say!(
-            "{} the folders of the earlier version were not taken over: {:?}",
-            crate::clock(),
+        warning!(
+            "folders-not-carried",
+            "The folders of the earlier version were not taken over: {:?}",
             e.kind()
         );
         use_old_folders();
@@ -77,7 +78,7 @@ impl OldWindow {
             &(data,),
         ));
         if shown.is_err() {
-            say!("{} the open window did not answer", crate::clock());
+            warning!("window-silent", "The open window did not answer");
         }
     }
 }

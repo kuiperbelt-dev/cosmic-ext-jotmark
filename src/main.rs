@@ -21,11 +21,24 @@ fn vault_for(named: Option<std::path::PathBuf>) -> std::path::PathBuf {
 }
 
 fn stopped(e: cosmic::iced::Error) -> ! {
-    say!("{} the window stopped: {e}", cosmic_ext_jotmark::clock());
+    cosmic_ext_log::error!("window-failed", "The window could not run");
+    cosmic_ext_log::debug!("window-failed", "{e}");
     std::process::exit(1);
 }
 
 fn main() {
+    // A quick note comes from a key, and the other words only ask for something: no start line for those.
+    let brief = std::env::args_os().skip(1).any(|a| {
+        ["quick-note", "keys", "--version", "-V", "--help", "-h"]
+            .iter()
+            .any(|b| a == *b)
+    });
+    let start = if brief {
+        cosmic_ext_log::start_quietly
+    } else {
+        cosmic_ext_log::start
+    };
+    start("cosmic-ext-jotmark", env!("CARGO_PKG_VERSION"));
     let args: Vec<String> = match std::env::args_os()
         .skip(1)
         .map(|a| a.into_string())

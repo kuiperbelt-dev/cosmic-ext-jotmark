@@ -103,7 +103,7 @@ undo_toast
 check "Undo brought the dragged note back" test -f "$VAULT/House/Kitchen renovation.md"
 
 # 5. Delete a folder: at once, and Undo brings back every file
-printf 'px' > "$VAULT/House/loose.bin"
+printf 'px' > "$VAULT/House/scrap.bin"
 sleep 1
 rclick 80 191
 click 148 ${DELETE_Y:-340}
@@ -113,7 +113,7 @@ check "its notes are in Recently deleted" test -f "$VAULT/.trash/Kitchen renovat
 shot "$OUTD/folder-deleted-$T.png"
 undo_toast
 check "Undo put the notes back" test -f "$VAULT/House/Attic/Old lamps.md"
-check "and the other file" test -f "$VAULT/House/loose.bin"
+check "and the other file" test -f "$VAULT/House/scrap.bin"
 check "the pin is still there" grep -qx 'pinned: true' "$VAULT/House/Kitchen renovation.md"
 
 # 6. Edit menu with a folder chosen

@@ -116,6 +116,11 @@ pub fn is_synced(path: &str) -> bool {
             .all(|p| !p.is_empty() && !p.starts_with('.'))
 }
 
+/// Whether a listing holds a path: what is synced, and the order file, which has a step of its own.
+pub fn is_listed(path: &str) -> bool {
+    path == notes_core::order::FILE || is_synced(path)
+}
+
 impl<T: Provider + ?Sized> Provider for Box<T> {
     fn list(&mut self, token: Option<&str>) -> Result<Option<Listing>> {
         (**self).list(token)

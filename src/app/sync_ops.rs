@@ -2,6 +2,7 @@
 //! Show and Undo, and the conflict view's choices. The engine runs on a worker thread; the window
 //! keeps only what the last run or look reported.
 
+use cosmic_ext_log::{debug, error, warning};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -16,7 +17,7 @@ use notes_sync::merge::{Pick, merge3};
 use notes_sync::{Conflict, Engine, Store, secret};
 
 use super::sign_in::{SignIn, connect_error, keyring_label};
-use super::{App, Message, Nav, Pane, focus_dialog, log};
+use super::{App, Message, Nav, Pane, focus_dialog};
 use crate::fl;
 use crate::leave::Writing;
 use crate::syncing::{
@@ -215,7 +216,7 @@ impl App {
             self.config.sync_vault.clear();
             self.save_config();
         }
-        log("the sync account was removed");
+        debug!("notes", "the sync account was removed");
         let id = acct.id();
         if replaced != Some(id.as_str()) {
             self.forget_password(id);
@@ -296,7 +297,10 @@ impl App {
                 return;
             };
             if rt.block_on(crate::carried::remove_password(&id)).is_err() {
-                log("the password could not be removed from the keyring");
+                warning!(
+                    "keyring-failed",
+                    "the password could not be removed from the keyring"
+                );
             }
         });
     }
@@ -322,7 +326,7 @@ impl App {
             let pw = match crate::carried::load_password(&id).await {
                 Ok(p) => p,
                 Err(_) => {
-                    log("the keyring could not be read");
+                    warning!("read-failed", "the keyring could not be read");
                     None
                 }
             };
@@ -353,7 +357,10 @@ impl App {
                 true
             }
             Err(_) => {
-                log("the sync database could not be opened");
+                error!(
+                    "sync-database-failed",
+                    "the sync database could not be opened"
+                );
                 self.s.status = Some(Status::Failed);
                 false
             }
@@ -491,6 +498,11 @@ impl App {
             self.desk.moved(from, to);
             self.vault.rescan();
         }
+        for (from, to) in &o.moved {
+            if !root.join(from).exists() && root.join(to).exists() {
+                self.vault.keep_place(from, to);
+            }
+        }
         if from_run {
             let (ask, stop) = match &o.fail {
                 Some(Fail::Deletions(d)) => (Some(d.clone()), None),
@@ -529,7 +541,7 @@ impl App {
                 _ => {}
             }
         } else if let Some(Fail::Other(_)) = o.fail {
-            log("a sync change could not be made");
+            error!("sync-change-failed", "a sync change could not be made");
         }
         self.refresh_list();
         self.refresh_conflict();
@@ -584,7 +596,7 @@ impl App {
             return Task::none();
         };
         let (path, seen) = (v.conflict.path.clone(), v.seen.clone());
-        log("a conflict was resolved");
+        debug!("notes", "a conflict was resolved");
         self.on_engine(then, move |e| {
             let name = e
                 .resolve(&path, text.as_deref(), keep_copy, &seen)
@@ -622,11 +634,12 @@ impl App {
                     return Task::none();
                 };
                 self.s.ask_open = false;
-                log(&format!(
+                debug!(
+                    "notes",
                     "deletions kept: {} here, {} on the server",
                     d.remote.len(),
                     d.local.len()
-                ));
+                );
                 return self.on_engine(Then::Nothing, move |e| {
                     e.keep_files(&d).map_err(|e| e.to_string())
                 });
@@ -636,11 +649,12 @@ impl App {
                     return Task::none();
                 };
                 self.s.ask_open = false;
-                log(&format!(
+                debug!(
+                    "notes",
                     "deletions allowed: {} on the server, {} here",
                     d.remote.len(),
                     d.local.len()
-                ));
+                );
                 return self.on_engine(Then::Nothing, move |e| {
                     e.allow_deletions(d);
                     Ok(())
@@ -649,14 +663,14 @@ impl App {
             SyncMsg::MergeOnly => {
                 self.s.stop = None;
                 self.s.ask_open = false;
-                log("both sides are merged once, nothing deleted");
+                debug!("notes", "both sides are merged once, nothing deleted");
                 return self
                     .on_engine(Then::Nothing, |e| e.merge_only().map_err(|e| e.to_string()));
             }
             SyncMsg::DownloadAll => {
                 self.s.stop = None;
                 self.s.ask_open = false;
-                log("the empty folder is filled from the server");
+                debug!("notes", "the empty folder is filled from the server");
                 return self.on_engine(Then::Nothing, |e| {
                     e.reset_pairing().map_err(|e| e.to_string())
                 });
@@ -691,7 +705,10 @@ impl App {
                 };
                 match pw {
                     Some(_) if notes_sync::webdav::is_plain_http(&acct.url) => {
-                        log("sync refused: the account uses plain http to another machine");
+                        warning!(
+                            "sync-refused",
+                            "sync refused: the account uses plain http to another machine"
+                        );
                         self.s.status = Some(Status::Failed);
                     }
                     Some(pw) => {
@@ -737,7 +754,7 @@ impl App {
             }
             SyncMsg::AccountChecked(r) => match r {
                 Ok(url) => {
-                    log("the WebDAV account answered");
+                    debug!("notes", "the WebDAV account answered");
                     // The folder found is what is saved and shown.
                     self.s.form_url = url;
                     let acct = Account {
@@ -754,7 +771,7 @@ impl App {
                     });
                 }
                 Err(f) => {
-                    log("the WebDAV account did not answer");
+                    warning!("account-unreachable", "the WebDAV account did not answer");
                     self.s.form_busy = false;
                     self.s.form_error = Some(connect_error(&f));
                 }
@@ -762,7 +779,10 @@ impl App {
             SyncMsg::AccountSaved(r) => {
                 self.s.form_busy = false;
                 if r.is_err() {
-                    log("the password could not be stored in the keyring");
+                    error!(
+                        "keyring-failed",
+                        "the password could not be stored in the keyring"
+                    );
                     self.s.form_error = Some(crate::fl!("webdav-keyring-failed"));
                     return Task::none();
                 }
@@ -800,7 +820,7 @@ impl App {
                 self.s.show_merge = !self.s.show_merge;
                 if self.s.show_merge {
                     let n = self.open_merge().map_or(0, |m| m.changes.len());
-                    log(&format!("merged changes shown: {n}"));
+                    debug!("notes", "merged changes shown: {n}");
                 }
             }
             SyncMsg::MergeUndo => {
@@ -883,7 +903,7 @@ impl App {
                     return Task::none();
                 };
                 if self.vault.note(&path).is_some() && self.vault.trash(&path).is_err() {
-                    log("a note could not be moved to the trash");
+                    error!("trash-failed", "a note could not be moved to the trash");
                     return Task::none();
                 }
                 return self.settle(None, true, Then::Nothing);

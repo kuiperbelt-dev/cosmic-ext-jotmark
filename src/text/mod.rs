@@ -186,7 +186,7 @@ impl NoteText {
     /// The same where someone writes: `None` when what is added goes to the end of the note.
     pub fn selection(&self) -> Option<Span> {
         let written_in = match self {
-            NoteText::Two(t) => t.source,
+            NoteText::Two(t) => t.at_caret(),
             NoteText::One(t) => t.is_placed(),
         };
         written_in.then(|| self.caret_span())
@@ -225,8 +225,18 @@ impl NoteText {
 
     pub fn show_markdown(&mut self, on: bool) {
         match self {
-            NoteText::Two(t) => t.source = on,
+            NoteText::Two(t) => {
+                t.source = on;
+                t.typing = false;
+            }
             NoteText::One(t) => t.content.document_mut().set_as_text(on),
+        }
+    }
+
+    /// The note comes back into the editor: the keyboard is elsewhere.
+    pub fn settle(&mut self) {
+        if let NoteText::Two(t) = self {
+            t.typing = false;
         }
     }
 
@@ -316,10 +326,42 @@ impl NoteText {
         }
     }
 
+    /// Whether a paste would go to a line with nothing on it, outside code and tables. Where no one has put the
+    /// caret, a paste gets a line of its own.
+    pub fn on_empty_line(&self) -> bool {
+        match self {
+            NoteText::Two(t) => t.on_empty_line(),
+            NoteText::One(t) => t.on_empty_line(),
+        }
+    }
+
+    /// Puts the line of a card where the person writes. `markdown`: the Markdown is what they chose to see.
+    pub fn add_card(&mut self, line: &str, markdown: bool) {
+        match self {
+            NoteText::Two(t) => t.add_card(line, markdown),
+            NoteText::One(t) => t.add_lines(&[line.to_string()]),
+        }
+    }
+
     pub fn checklist(&self) -> Checklist {
         match self {
             NoteText::Two(t) => markdown::checklist(&t.content.text()),
             NoteText::One(t) => t.checklist(),
+        }
+    }
+
+    /// The other apps' things that the note shows.
+    pub fn things(&self) -> Vec<scrap_core::Link> {
+        match self {
+            NoteText::Two(t) => {
+                let body = t.content.text();
+                if body.to_ascii_lowercase().contains("scrap://") {
+                    crate::cards::links_of(&body)
+                } else {
+                    Vec::new()
+                }
+            }
+            NoteText::One(t) => t.things(),
         }
     }
 }

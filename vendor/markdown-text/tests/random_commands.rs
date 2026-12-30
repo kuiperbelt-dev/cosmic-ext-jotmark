@@ -117,7 +117,7 @@ fn any_command_on_any_selection_twice_and_back() {
             let near = d.pos(d.offset(caret) + dice.roll(30));
             let anchor = [None, Some(near), Some(near), Some(dice.place(&d))][dice.roll(4)];
             d.select(anchor, caret);
-            let command = Command::ALL[dice.roll(Command::ALL.len())];
+            let command = Command::TEXT[dice.roll(Command::TEXT.len())];
             let why = format!("seed {seed}, step {step}, {command:?}, {:?}", d.selection());
             let mut before = (d.text(), d.caret(), d.selection());
             for turn in 0..2 {
@@ -194,6 +194,7 @@ fn any_command_on_any_selection_twice_and_back() {
         assert_eq!(d.text(), start, "seed {seed}");
     }
     assert!(tables * 100 < rounds, "{tables} tables in {rounds}");
-    // Some looks have no Markdown, such as a slanted part of a word in an address.
-    assert!(stayed * 18 < asked, "{stayed} of {asked} did nothing");
+    // Some looks have no Markdown, such as a slanted part of a word in an address. A table is
+    // selected as a whole, and one cell with such a part keeps the look from being on.
+    assert!(stayed * 17 < asked, "{stayed} of {asked} did nothing");
 }

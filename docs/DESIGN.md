@@ -6,7 +6,12 @@ How Jotmark stores, searches, syncs, edits and imports notes.
 
 - A **vault** is a folder. A note is `Title.md`, a folder is a folder. Only `.md` files are notes. Names that start
   with a dot (`.obsidian`, `.trash`, temporary files) are never indexed.
-- **Frontmatter** is kept as raw lines. The app reads `pinned` and `tags`; setting `pinned` edits or adds that one
+- **The person's own order** is `.jotmark-order` in the folder of notes: one path per line, top first
+  (`notes_core::order`). No note is written for it, and it is read tolerantly. Renames and moves in the app change its
+  lines. A note renamed by another program keeps its place when the old and new path are reported together and the text
+  is the same. A line whose note is gone stays, so a restored note returns to its place. A note without a line is added
+  on top.
+- **Frontmatter** is kept as raw lines. The app reads `pinned`, `color` (`notes_core::color`) and `tags`; setting `pinned` or `color` edits or adds that one
   line, and clearing it removes the line (and the fences, if nothing else is left). Every other key, comment, order
   and line ending comes back unchanged.
   Lines between two `---` at the top are frontmatter only if they look like it (`looks_like_front`): keys, their
@@ -25,8 +30,10 @@ How Jotmark stores, searches, syncs, edits and imports notes.
   `Untitled`. `Untitled` files from before wait for a heading. Links are not rewritten.
   With the new editor on, a first line of plain text is the title in the list, in search and in Recently deleted,
   also without a `#` (`Page::listed_as`). It has to be the very first line below the frontmatter, and no list item,
-  check box, quote, table, picture or rule. The new editor draws that line as a title
+  check box, quote, table, picture, card or rule. The new editor draws that line as a title
   (`first_line_is_title`). The setting changes no file and not where a link leads.
+  A note with pictures whose file name says nothing (`Untitled`, or a web address) is listed under its first text, else
+  as "Picture" or "Pictures" (`Vault::titled`). Its file is not renamed. A web address alone names no file.
 - **Links to notes** (`Vault::resolve_link`) lead, in any case, to the note with that path below the folder of notes,
   else to one with that file name or that `# ` heading. Neither of the two goes before the other: a note in the folder
   of the linking note wins, then the first by path. Only a link that would lead nowhere goes by a first line of plain
@@ -39,7 +46,8 @@ How Jotmark stores, searches, syncs, edits and imports notes.
   when it reads as the file's old name.
 - **Empty notes.** A note that was made in this run and never held text goes when it is left. One that was emptied, or
   that was empty before, stays in the list (`Desk::never_written`).
-- **Preview** is the first line of text after the title, with the Markdown syntax removed.
+- **Preview** is the first line of text after the title, with the Markdown syntax removed. A card's line shows the
+  card as last heard of.
 
 ## Reading Markdown
 
@@ -59,7 +67,7 @@ Reading never writes. Only a rename, a move, a merge and what the user does to a
 | Rename and move of notes, folders and pictures, pictures of restored notes | `rename::rewrite_links` | places of links and pictures; the frontmatter line by line |
 | Title that follows a rename | `rename::retitle`, `rename::name_first_line` | the first heading, or the first line |
 | Drawn note, deleted notes, conflicts | `blocks::blocks`, `blocks::inline`, drawn by `src/rich.rs` | lines and pieces |
-| Pictures of the open note | `blocks::Block::Image` in `src/app/images.rs` | whole lines |
+| Pictures of the open note, cards | `blocks::Block::Image`, `blocks::Block::Scrap` in `src/app/images.rs`, `src/app/scrap.rs`, `src/cards.rs` | whole lines |
 | Colors of the Markdown view | `markdown::spans` through `src/highlight.rs` | one line, and the open code fence |
 | Checklist keys, Enter in a list | `markdown::toggle_check`, `toggle_checklist`, `continue_list` in `src/app.rs`, `src/editing.rs`, `src/quick.rs` | one list item |
 | "Merged: ..." lines, boxes in a merge | `markdown::plain`, `checklist_parts` in `notes-sync/src/merge.rs` | one line |
@@ -77,13 +85,14 @@ a sign in it would be a mark: then it is written so that it is no path and looks
 
 Jotmark's own, unknown to the component:
 
-- **Pictures.** `![[a.png]]`, `![[a.png|300]]`, `![words](a.png)` and `![](a.png)`. A line of its own is drawn; in the
+- **Pictures.** `![[a.png]]`, `![[a.png|300]]`, `![words](a.png)`, `![words|300](a.png)` and `![](a.png)`. A line of its own is drawn; in the
   list a picture is its name or its words. In the middle of a line the drawn note shows what the editor shows.
+- **Cards**, `blocks::scrap_link`: a line that is only a `scrap://` link. Its title drops every backslash before a sign.
 
 ## The open note's text
 
-`text::NoteText` is what the app asks of an open note: text, caret, undo, a change from outside, links and pictures.
-Two editors are under it: `TwoPage`, the drawn note with a source view beside it, and `OnePage`, the component
+`text::NoteText` is what the app asks of an open note: text, caret, undo, a change from outside, links, pictures and
+cards. Two editors are under it: `TwoPage`, the drawn note with a source view beside it, and `OnePage`, the component
 `cosmic-ext-markdown`, chosen by **Settings > Editor > New editor** (`new_editor`, on by default).
 
 The new editor has two views, both in the View menu: Formatted, the default, where no Markdown sign is on show, and
@@ -98,10 +107,10 @@ the caret is only where it is seen.
   its caret too, and the last 20 notes that were open their undo (`Desk`). A note that
   comes back is compared with its file first, and a changed file is taken in as one step.
 - Switching the setting carries over unsaved text. The steps of undo stay behind.
-- A note that was only opened has no place to write yet: with the new editor a paste, a picture or a drop beside
+- A note that was only opened has no place to write yet: with the new editor a paste, a picture, a card or a drop beside
   the text becomes a paragraph at its end, and commands go to its end. A click, a key or the keyboard in the text makes
   a place.
-- Enter does not part a picture or a link that is on show as text: the line ends behind it, in both editors
+- Enter does not part a picture, a card or a link that is on show as text: the line ends behind it, in both editors
   (`links::place_for_enter`). The names for `[[` are offered to someone who types or asks for them, never to a caret
   that comes along.
 - The keyboard goes back to the list, the note or the search field it was in after Pin, Settings and the entries of
@@ -146,7 +155,7 @@ a clash keeps the other version as `Title (conflict DATE).md` and lists the note
 server carry `If-Match` or `If-None-Match: *`, so a change made in between is never overwritten; the next pass sees it.
 A delete on the other side moves the local file to `.trash`; a delete on the server moves the file into
 `.notes-trash/<date time id>/` there, kept 30 days, or deletes it where the server refuses `MOVE`. Dot files and
-folders are never synced.
+folders are never synced, except the order file (below).
 
 A file missing from one side counts as deleted only when the run can trust that side:
 
@@ -228,6 +237,34 @@ The password is in the Secret Service (`oo7`), filed under the app id and an acc
 user; the settings hold only the address, user and folder. The engine runs on a worker thread after each save (2 s
 later) and every 30 s; the window keeps only what the last run reported.
 
+The order file is the one dot file that syncs, in a step of its own after the notes (`engine/order.rs`). No rule about
+deletions, renames or conflicts sees it. It is never deleted on either side: a side without it gets the other's. When
+both sides changed it, they are joined (`Order::merge`): the order of the side that moved notes, this computer's if it
+did, with what only the other has put in.
+
+## Order of the list
+
+**View > Newest first** or **My order** (`config.my_order`). In My order there are no date headings; pinned notes are a
+group of their own, ended by a line. A drag switches to My order. The first order file is the order of Newest first; a
+later drag starts from the file as it is.
+
+Each row and card is a `sorting::Spot`: it says where a dragged note would land and draws the line there, from one
+shared state that the drop reads too. A drag does not cross the edge of the pinned notes. Within 40 px of the upper or
+lower edge the page scrolls 12 px every 16 ms. Search results, Recently deleted and Conflicts are not reordered.
+
+## Cards
+
+The list can be shown as cards (`config.cards`). The sidebar stays, and one scrolling grid (`src/grid.rs`) takes the
+room of the list and the editor. Columns follow the width, each at least 220 px wide, and every card goes into the
+shortest column so far. Trash and Conflicts stay a list.
+
+Only the cards near the visible part are built. The height of a built card is kept by what it shows, so placing
+thousands of them is cheap; the ones not yet built count with an estimate. `view` reads no file: a card is made from
+the index (`src/note_cards.rs`), and pictures are read and made small on other threads, at most two at a time, with
+the last 100 kept (`src/app/card_layout.rs`).
+
+A clicked card opens the ordinary editor pane in a box over the grid. Closing it saves as leaving a note does.
+
 ## The old editor
 
 This is the editor of a note when **New editor** is off. Quick Note always has the new one.
@@ -243,19 +280,45 @@ back around the editor text. Enter continues a list or checklist item and ends t
 Ctrl+Shift+L turns a line into a checklist item and back; Ctrl+Enter checks and unchecks the item under the cursor.
 Typing pauses for a second, then the note saves; switching notes, quitting and closing the window save at once.
 
-## Pasting
+## Other apps' things
 
-Text on the clipboard wins over a picture of it, wherever text can be written. The rich view of the earlier editor
-takes only pictures.
+Jotmark is a host for the cards of `vendor/scrap-core` (its `docs/FORMAT.md`).
 
+- In the file a thing is one line holding only a link: `[Buy milk](scrap://org.example.Todo/milk)`. The text is the
+  title when it was pasted, with the card's value after a colon (`[Total: \$4,310.00](...)`). Nothing else is
+  written, and no change to a card rewrites the note. The same link inside
+  a longer line is an ordinary link.
+- The rich view draws the line as a card (`src/card_view.rs`) from what the owning app says: one line with its
+  check box, title and first time, and an arrow that shows the rest. The Markdown view shows the link.
+- A card pasted while typing is drawn at once, and the next key goes on in the text below it. Where the person chose
+  the Markdown view, that view stays.
+- Markdown on the clipboard is taken only when it has a card in it: other programs offer it with their own escapes and
+  line breaks, and their plain text is the better copy.
+- Text copied or cut in the Markdown view has each card written out for other apps, `Buy milk (Dec 26, 7:00 PM)`, and
+  keeps the link for notes (`text/markdown`). One card alone is copied as the card.
+- A pasted or dropped card is untrusted: only its link and title are taken. Controls act only on the app in the
+  link. A card without a link pastes as its text.
+- The open note's things are followed, at most 50 (`src/app/scrap.rs`). Controls work only while the app answers.
+  A watch that could not start is tried again when a note is opened or the window gets the keyboard.
+- A check box, a choice or a day shows at once and goes back if the app does not do it. While the app asks its person,
+  the card shows its old state and says that the app is waiting.
+- A card shows its value with its title. A picture is decoded away from the window's thread, two at a time, and only up to 16 MB unpacked. A countdown draws again
+  when its words change, once a minute, and only while its card is on show. While the app is away the card says since
+  when it was true, and its controls are off.
+- **Paste from another app** (`src/app/paste_card.rs`): the types that installed apps accept, from their `.desktop`
+  files, never text or pictures. Ctrl+V on an empty line with one value copied (one line, no tab) asks the app for a
+  card only of a type that points at a thing that exists already (the spreadsheet link), so an ordinary paste never
+  makes anything in another app; anywhere else a paste is what it is without this. **Edit, Paste as Card** asks for
+  any accepted type, wherever the caret is. A refusal is shown and the plain text pasted. The entry is always enabled, and says so when there is nothing to make a card of.
 - **A late paste** (`src/app/landing.rs`, `src/pending.rs`) goes where it was asked for when the text is unchanged since,
   and before what was typed right there. After any other change it goes to the caret and replaces nothing. It never goes
   into another note; a message says so.
 - **The clipboard's owner may never answer.** It is another program. The clipboard is read only for a paste, away
   from the window's thread (`src/clip_read.rs`). Such a read gives up after ten seconds without a new byte, and a
   message says that nothing was pasted. A read on the window's thread (Ctrl+Shift+V, the toolkit's text fields) gives up
-  after a second in all. The clipboard library is patched for that
+  after a second in all. The clipboard library is patched for that, and to find a type whatever its parameters
   (`vendor/smithay-clipboard/PATCH.md`).
+- The last cards are kept in the cache folder, never in the notes folder: at most 200 cards and 2 MiB.
 
 ## Quick Note
 

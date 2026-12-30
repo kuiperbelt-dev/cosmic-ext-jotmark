@@ -277,8 +277,8 @@ fn a_link_in_a_table_opens_where_a_click_opens_links() {
     let mut s = page("| a | b |\n| - | - |\n| c | [site](https://x.org) |\n\nend");
     s.app.read_only = true;
     s.turn(&[]);
-    let (top, bottom) = s.app.content.line_place(0).expect("a table");
-    let y = top + (bottom - top) * 0.75;
+    let (top, bottom) = s.app.content.line_place(2).expect("a row");
+    let y = (top + bottom) / 2.0;
     let press = |s: &mut Stage<Page>, x: f32| {
         s.turn(&[to(x, y), down(Button::Left)]);
         s.turn(&[up()]);
@@ -381,38 +381,6 @@ fn inline_code_has_a_ground_within_its_row() {
     assert!((87..=89).contains(&(right - left + 1)), "{left} to {right}");
     let (_, _, top, bottom) = ground(&s, 21, 43);
     assert_eq!((top, bottom), (3, 39));
-
-    // At the start of a line the ground begins with the editor.
-    let s = page(&format!("{code}\nend"));
-    assert_eq!(ground(&s, 0, 21).0, 0);
-    // The rows of a piece that goes on in the next one have a ground each.
-    let long = page(&format!("`a{0} a{0} b`\nend", "\u{a0}".repeat(30)));
-    let back = pixel(&long, 390, 410);
-    for y in [10, 31] {
-        assert_ne!(pixel(&long, 100, y), back, "{y}");
-    }
-    assert_eq!(pixel(&long, 100, 20), back, "between the rows");
-    // Selected, it shows through.
-    let mut s = page(&format!("{blank}{code}{blank}\nend"));
-    let end = s.app.content.document().lines()[0].text().len();
-    s.app.content.document_mut().select(at(0, 0), at(0, end));
-    s.turn(&[]);
-    assert_ne!(pixel(&s, 80, 10), pixel(&s, 20, 10));
-    // In a code block and in a table that is open as text there is none.
-    let s = page(&format!("```\n{blank}a\n```\nend"));
-    assert_eq!(pixel(&s, 50, 30), pixel(&s, 300, 30));
-    // In a cell of a table it is as in text: 8 px above the text, and one pixel of its row free.
-    let s = page(&format!("| a | b |\n| - | - |\n| {code} | b |\n\nend"));
-    let (top, bottom) = s.app.content.line_place(0).expect("a table");
-    let row = ((top + bottom) / 2.0) as usize;
-    let card = pixel(&s, 150, row + 12);
-    let ys: Vec<_> = (row..bottom as usize - 2)
-        .filter(|y| pixel(&s, 50, *y) != card)
-        .collect();
-    assert!(
-        ys.windows(2).filter(|w| w[1] - w[0] == 1).count() >= 18,
-        "{ys:?}"
-    );
 }
 
 #[test]

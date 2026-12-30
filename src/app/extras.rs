@@ -13,7 +13,7 @@ use notes_core::{DeletedFolder, Rename, Trashed};
 use super::folders::{FolderEdit, MenuTarget, Moving};
 use super::last::LastAction;
 use super::sync_ops::Removal;
-use super::{Drawer, ImportState};
+use super::{CardPictures, Drawer, ImportState};
 use crate::keys;
 use crate::syncing::Picked;
 
@@ -110,12 +110,28 @@ pub struct Extras {
     pub undo_seq: u64,
     pub rename_id: widget::Id,
     pub tags_open: bool,
+    /// The colors under the toolbar are on show.
+    pub colors_open: bool,
+    /// The dialog for a color of one's own.
+    pub picker: Option<widget::color_picker::ColorPickerModel>,
     pub tag_input: String,
     pub tag_id: widget::Id,
     /// Decoded pictures by path, shrunk to fit the note column.
     pub img_cache: HashMap<PathBuf, Handle>,
+    /// Other apps' things: what each link shows.
+    pub cards: crate::cards::Cards,
+    /// The note being dragged to another place, and where it would land.
+    pub sort: crate::sorting::Sort,
+    /// -1 or 1 while the dragged note is held at an edge of the page, which then scrolls.
+    pub sort_edge: i8,
+    /// The links of the open note that are followed.
+    pub wanted: Vec<scrap_core::Link>,
+    /// Number of the last cache write asked for.
+    pub cache_gen: u64,
     /// The open note's pictures by the name or path the note uses.
     pub images: HashMap<String, Handle>,
+    /// The small pictures of the cards.
+    pub card_pictures: CardPictures,
     /// The pictures the open note names, as last looked up.
     pub pictures: Vec<String>,
     /// The link that is being made or edited.
@@ -183,6 +199,8 @@ pub struct Extras {
 impl Default for Extras {
     fn default() -> Self {
         Extras {
+            sort: Default::default(),
+            sort_edge: 0,
             drawer: None,
             quit_ask: false,
             about: about(),
@@ -208,10 +226,16 @@ impl Default for Extras {
             undo_seq: 0,
             rename_id: widget::Id::new("notes-rename"),
             tags_open: false,
+            colors_open: false,
+            picker: None,
             tag_input: String::new(),
             tag_id: widget::Id::new("notes-tag-input"),
             img_cache: HashMap::new(),
+            cards: crate::cards::load(),
+            wanted: Vec::new(),
+            cache_gen: 0,
             images: HashMap::new(),
+            card_pictures: CardPictures::default(),
             pictures: Vec::new(),
             link: None,
             link_text_id: widget::Id::new("notes-link-text"),

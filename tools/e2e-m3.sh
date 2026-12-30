@@ -124,7 +124,7 @@ check "Undo on the toast put the tag back" grep -q '^tags: \[e2e-tag\]' "$K"
 click 130 24
 sleep 0.8
 shot "$OUTD/menu.png"
-click 150 ${E2E_MENU_ITEM_Y:-$(by_editor 273 411)}
+click 150 ${E2E_MENU_ITEM_Y:-$(by_editor 273 447)}
 sleep 1
 sleep 1.5
 check "the menu entry (Pin note) ran" not grep -q "^pinned: true" "$K"

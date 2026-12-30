@@ -222,7 +222,9 @@ Fonts built into the program: Open Sans and Noto Sans Mono (license texts under 
 | intl-memoizer | 0.5.3 | Apache-2.0 OR MIT | [b362263cd5ea](#text-b362263cd5ea), [3abbb1018df5](#text-3abbb1018df5) |
 | intl_pluralrules | 7.0.2 | Apache-2.0/MIT | - |
 | itoa | 1.0.18 | MIT OR Apache-2.0 | [85ad950cce87](#text-85ad950cce87), [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| jiff | 0.2.35 | Unlicense OR MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
 | jiff | 1.1.1 | Unlicense OR MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
+| jiff-core | 0.1.0 | Unlicense OR MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
 | jiff-core | 1.1.1 | Unlicense OR MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
 | kamadak-exif | 0.6.1 | BSD-2-Clause | [933c358b539d](#text-933c358b539d) |
 | keyboard-types | 0.8.3 | MIT OR Apache-2.0 | [954f335b8baf](#text-954f335b8baf), [31dbbab009f1](#text-31dbbab009f1) |
@@ -1342,7 +1344,7 @@ DEALINGS IN THE SOFTWARE.
 <a id="text-154c1af2b38e"></a>
 ### Text 154c1af2b38e
 
-Used by: aho-corasick 1.1.5, byteorder-lite 0.1.0, jiff 1.1.1, jiff-core 1.1.1, memchr 2.8.3, walkdir 2.5.0
+Used by: aho-corasick 1.1.5, byteorder-lite 0.1.0, jiff 0.2.35, jiff 1.1.1, jiff-core 0.1.0, jiff-core 1.1.1, memchr 2.8.3, walkdir 2.5.0
 
 ```text
 The MIT License (MIT)
@@ -8100,7 +8102,7 @@ SOFTWARE.
 <a id="text-65314a6c9668"></a>
 ### Text 65314a6c9668
 
-Used by: aho-corasick 1.1.5, jiff 1.1.1, jiff-core 1.1.1, memchr 2.8.3, same-file 1.0.6, walkdir 2.5.0
+Used by: aho-corasick 1.1.5, jiff 0.2.35, jiff 1.1.1, jiff-core 0.1.0, jiff-core 1.1.1, memchr 2.8.3, same-file 1.0.6, walkdir 2.5.0
 
 ```text
 This project is dual-licensed under the Unlicense and MIT licenses.
@@ -17077,7 +17079,7 @@ DEALINGS IN THE SOFTWARE.
 <a id="text-ca2abdf69588"></a>
 ### Text ca2abdf69588
 
-Used by: aho-corasick 1.1.5, byteorder-lite 0.1.0, jiff 1.1.1, jiff-core 1.1.1, memchr 2.8.3, same-file 1.0.6, walkdir 2.5.0
+Used by: aho-corasick 1.1.5, byteorder-lite 0.1.0, jiff 0.2.35, jiff 1.1.1, jiff-core 0.1.0, jiff-core 1.1.1, memchr 2.8.3, same-file 1.0.6, walkdir 2.5.0
 
 ```text
 This is free and unencumbered software released into the public domain.

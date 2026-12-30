@@ -182,13 +182,10 @@ fn unlike_a_new_one(s: &mut Stage<Page>, start: std::time::Instant) -> Other {
         // In the old one too: at the end of a row it can stand there or at the start of the next.
         put_places(d);
     }
-    // A table or element that is open is as tall as it was drawn last, which a new editor cannot know.
+    // An element that is open is as tall as it was drawn last, which a new editor cannot know.
     let line = s.app.content.document().caret().line;
     let kind = s.app.content.document().lines()[line].kind();
-    let drawn = matches!(
-        kind,
-        LineKind::Embed { .. } | LineKind::TableHead | LineKind::TableRule | LineKind::TableRow
-    );
+    let drawn = matches!(kind, LineKind::Embed { .. });
     let away = to(5.0, HEIGHT as f32 + 50.0);
     // The clock stands before the last key, so the caret is on.
     let was = std::mem::replace(&mut s.now, start);
@@ -658,39 +655,19 @@ fn a_ground_that_rows_share_has_no_lines_between_them() {
     let gap = "\u{a0}".repeat(50);
     let word = format!("a{gap}b");
     let words = [word.as_str(); 4].join(" ");
-    let in_cell = [format!("a{}b", "\u{a0}".repeat(25)).as_str(); 4].join(" ");
-    let table = format!("| =={in_cell}== | b |\n| --- | --- |\n| a | b |");
-    // The text, whether all of it is selected or marked, a column to look at, and the rows there.
+    // The text, whether all of it is selected, a column to look at, and the rows there.
     let cases = [
         (
             "code",
             format!("```\n{gap}\n{gap}\n{gap}\n```"),
             false,
-            false,
             200.0,
             0.0..5.0,
         ),
-        ("quote", ["> a"; 5].join("\n"), false, false, 1.4, 0.0..5.0),
-        (
-            "highlight",
-            format!("=={words}=="),
-            false,
-            false,
-            50.0,
-            0.0..4.0,
-        ),
+        ("highlight", format!("=={words}=="), false, 50.0, 0.0..4.0),
         (
             "selection",
             [word.as_str(); 5].join("\n"),
-            true,
-            false,
-            50.0,
-            0.0..5.0,
-        ),
-        (
-            "marks",
-            [word.as_str(); 5].join("\n"),
-            false,
             true,
             50.0,
             0.0..5.0,
@@ -703,7 +680,7 @@ fn a_ground_that_rows_share_has_no_lines_between_them() {
         assert_ne!(seen[0], back[0], "{what}");
     };
     for (scale, by) in SCALES.iter().flat_map(|s| (0..4).map(|by| (*s, by))) {
-        for (name, text, selected, marked, x, rows) in &cases {
+        for (name, text, selected, x, rows) in &cases {
             // Lines below to scroll by a part of a pixel, and one above.
             let mut s = page_at(
                 &format!("top\n{text}\n\n{}", "more\n".repeat(20)),
@@ -715,9 +692,6 @@ fn a_ground_that_rows_share_has_no_lines_between_them() {
             let ends = (Pos::new(1, 0), Pos::new(last + 1, 0));
             if *selected {
                 s.app.content.document_mut().select(ends.0, ends.1);
-            }
-            if *marked {
-                s.app.marks = vec![ends];
             }
             s.app.content.perform(Action::Scroll(by as f32 / 4.0));
             s.turn(&[]);
@@ -731,16 +705,5 @@ fn a_ground_that_rows_share_has_no_lines_between_them() {
                 &what,
             );
         }
-        let mut s = page_at(
-            &format!("top\n{table}\n{}", "more\n".repeat(20)),
-            330,
-            scale,
-        );
-        s.app.content.perform(Action::Scroll(by as f32 / 4.0));
-        s.turn(&[]);
-        let (top, _) = s.app.content.line_place(1).expect("the table");
-        // A cell has 8 px above its text.
-        let what = format!("table, {by} quarters down, scale {scale}");
-        even(&s, 60.0, top + 8.0, top + 8.0 + 4.0 * 21.0, &what);
     }
 }

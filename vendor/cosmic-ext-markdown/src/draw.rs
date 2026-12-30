@@ -9,6 +9,7 @@ use cosmic::widget::text_input::StyleSheet;
 use cosmic::{Renderer, Theme};
 use markdown_text::{Document, LineKind, Style};
 
+use crate::cells::DIVIDER;
 use crate::content::Inner;
 use crate::editor::{Editor, State};
 use crate::events::BLINK;
@@ -132,6 +133,8 @@ struct Brush<'a> {
     accent: Color,
     card: Color,
     line: Color,
+    /// Between the rows of a table.
+    divider: Color,
     clip: Rectangle,
     /// The editor from its left to its right edge.
     bounds: Rectangle,
@@ -171,6 +174,7 @@ impl<Message: Clone + 'static> Editor<'_, Message> {
             accent: c.accent.base.into(),
             card: c.primary_component_color().into(),
             line: c.small_widget_divider().into(),
+            divider: theme.current_container().divider.into(),
             clip,
             bounds,
             grid: Grid::new(style, &layout),
@@ -218,7 +222,7 @@ impl<Message: Clone + 'static> Editor<'_, Message> {
             if let Some((a, b)) = document.selection() {
                 for (part, l) in self.parts.iter().zip(layout.children()) {
                     let start = markdown_text::Pos::new(part.line, 0);
-                    if !matches!(part.kind, PartKind::Check(_)) && a <= start && start < b {
+                    if part.kind == PartKind::Embed && a <= start && start < b {
                         grid.fill(r, l.bounds(), faded(brush.accent, SELECTED));
                     }
                 }
@@ -299,7 +303,8 @@ impl Brush<'_> {
         );
     }
 
-    /// What is behind the code blocks that have a line in view. Each is one shape, not one for each of its lines.
+    /// What is behind the code blocks and tables that have a line in view. Each is one shape, not one for each of its
+    /// lines.
     fn blocks(&self, r: &mut Renderer, seen: std::ops::Range<usize>) {
         let radius = theme::active().cosmic().corner_radii.radius_s;
         let mut next = seen.start;
@@ -307,8 +312,9 @@ impl Brush<'_> {
             let line = &self.document.lines()[next];
             let block = line.block();
             let code = matches!(line.kind(), LineKind::Fence | LineKind::Code);
+            let table = self.document.draws_cells(block.start);
             next = block.end.max(next + 1);
-            if !code {
+            if !code && !table {
                 continue;
             }
             // Edges out of view stay near it, so that a line more or less there paints nothing here anew.
@@ -320,12 +326,88 @@ impl Brush<'_> {
             let bottom = (self.view.bottom(block.end - 1) + self.origin.y).min(to);
             let size = Size::new(self.width, bottom - top);
             let place = Rectangle::new(Point::new(self.origin.x, top), size);
-            self.grid.fill_round(r, place, self.card, radius);
+            if table {
+                let border = Border {
+                    radius: radius.into(),
+                    width: 1.0,
+                    color: self.line,
+                };
+                let quad = renderer::Quad {
+                    bounds: self.grid.snap(place),
+                    border,
+                    ..Default::default()
+                };
+                r.fill_quad(quad, Background::Color(self.card));
+            } else {
+                self.grid.fill_round(r, place, self.card, radius);
+            }
+        }
+    }
+
+    /// One row of a drawn table: the line above it and its cells.
+    fn row(&self, r: &mut Renderer, i: usize) {
+        let (top, bottom) = (self.view.top(i), self.view.bottom(i));
+        let all = Rectangle::new(
+            Point::new(0.0, top) + self.origin,
+            Size::new(self.width, bottom - top),
+        );
+        if self.document.lines()[i].kind() == LineKind::TableRow {
+            let line = self.grid.snap(all);
+            fill(
+                r,
+                Rectangle {
+                    height: DIVIDER,
+                    ..line
+                },
+                self.divider,
+            );
+        }
+        let len = self.document.lines()[i].text().len();
+        let selected = self
+            .document
+            .selection()
+            .filter(|(a, b)| (a.line, a.col) <= (i, len) && (i, 0) <= (b.line, b.col));
+        let whole =
+            selected.is_some_and(|(a, b)| (a.line, a.col) <= (i, 0) && (i, len) <= (b.line, b.col));
+        if whole {
+            self.grid.fill(r, all, faded(self.accent, SELECTED));
+        }
+        for (place, s) in self.view.cells(self.document, i) {
+            self.behind_words(r, s, place, true);
+            if let Some((a, b)) = selected.filter(|_| !whole) {
+                let from = if a.line == i { a.col } else { 0 };
+                let to = if b.line == i { b.col } else { len };
+                for q in s.behind(s.shown.to_shown(from)..s.shown.to_shown(to)) {
+                    let place = q + place + self.origin;
+                    self.grid.fill(r, place, faded(self.accent, SELECTED));
+                }
+            }
+            self.words(r, s, place);
+        }
+    }
+
+    /// What is behind highlighted words and, with `code`, behind code in text.
+    fn behind_words(&self, r: &mut Renderer, s: &Shaped, place: Vector, code: bool) {
+        for (range, style) in &s.shown.spans {
+            let rows = || {
+                let rows = s.behind(range.clone()).into_iter();
+                rows.map(|q| q + place + self.origin)
+            };
+            if style.highlight {
+                rows().for_each(|q| self.grid.fill(r, q, self.look.highlight));
+            }
+            if code && style.code {
+                self.grid
+                    .code(r, rows().collect(), self.bounds, self.look.code);
+            }
         }
     }
 
     /// One line of the text with what is behind and through it.
     fn line(&self, r: &mut Renderer, i: usize) {
+        if self.document.draws_cells(i) {
+            return self.row(r, i);
+        }
         let line = &self.document.lines()[i];
         let (row_top, bottom) = (self.view.top(i), self.view.bottom(i));
         let top = self.view.text_top(self.document, i);
@@ -333,27 +415,13 @@ impl Brush<'_> {
         let Some(s) = self.view.shaped(i).filter(|_| bottom > row_top) else {
             return;
         };
-        for (range, _) in s.shown.spans.iter().filter(|(_, style)| style.highlight) {
-            for q in s.behind(range.clone()) {
-                let place = q + Vector::new(0.0, top) + self.origin;
-                self.grid.fill(r, place, self.look.highlight);
-            }
-        }
         // In a code block, and in a table that is open as text, all of the line is code.
         let words = matches!(
             line.kind(),
             LineKind::Text | LineKind::Heading(_) | LineKind::Item(_) | LineKind::Quote
         );
-        for (range, _) in s
-            .shown
-            .spans
-            .iter()
-            .filter(|(_, style)| words && style.code)
-        {
-            let place = |q| q + Vector::new(0.0, top) + self.origin;
-            let rows = s.behind(range.clone()).into_iter().map(place).collect();
-            self.grid.code(r, rows, self.bounds, self.look.code);
-        }
+        let place = Vector::new(0.0, top);
+        self.behind_words(r, s, place, words);
         self.selection(r, i, s, top);
         match line.kind() {
             LineKind::Quote => {
@@ -376,13 +444,19 @@ impl Brush<'_> {
             }
             _ => {}
         }
+        self.words(r, s, place);
+    }
+
+    /// The letters of some shaped text, with the lines under and through them.
+    fn words(&self, r: &mut Renderer, s: &Shaped, corner: Vector) {
+        let at = |x: f32, y: f32| Point::new(x, y) + corner + self.origin;
         for c in &s.chunks {
-            let place = at(s.inset, top + c.top);
+            let place = at(s.inset, c.top);
             let clip = if s.chunks.len() == 1 {
                 Some(self.clip)
             } else {
                 // The row after the last that counts is drawn with the next chunk.
-                let rows = Rectangle::new(at(0.0, top + c.top), Size::new(self.width, c.height));
+                let rows = Rectangle::new(at(0.0, c.top), Size::new(self.width, c.height));
                 self.clip.intersection(&rows)
             };
             if let Some(clip) = clip {
@@ -392,7 +466,7 @@ impl Brush<'_> {
         for (range, style) in &s.shown.spans {
             for (color, height) in self.strokes(*style) {
                 for q in s.behind(range.clone()) {
-                    let y = (q.y + q.height * height).round() + top;
+                    let y = (q.y + q.height * height).round();
                     let size = Size::new(q.width, 1.0);
                     let line = Rectangle::new(at(q.x, y), size);
                     let ends = self.grid.snap(line);

@@ -541,8 +541,8 @@ fn the_app_sets_the_room_between_lines() {
     assert_eq!(place(&s, 5), (169.0, 190.0));
     assert_eq!(place(&s, 6), (190.0, 211.0));
     assert_eq!(place(&s, 7), (211.0, 232.0));
-    let table = place(&s, 8);
-    assert_eq!(table.0, 240.0);
+    assert_eq!(place(&s, 8).0, 240.0);
+    let table = place(&s, 10);
     assert_eq!(place(&s, 11).0, table.1 + 8.0);
     // A click between two lines goes to the upper one, and below a table into its last row.
     s.turn(&[to(100.0, 25.0), down(Button::Left)]);
@@ -551,7 +551,7 @@ fn the_app_sets_the_room_between_lines() {
     std::thread::sleep(Duration::from_millis(310));
     s.turn(&[to(100.0, table.1 + 4.0), down(Button::Left)]);
     s.turn(&[up()]);
-    assert_eq!(s.app.editors[0].0.document().caret(), Pos::new(10, 1));
+    assert_eq!(s.app.editors[0].0.document().caret(), Pos::new(10, 2));
 }
 
 // Rest

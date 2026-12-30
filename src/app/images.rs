@@ -1,6 +1,7 @@
 //! Pictures in a note: pasting, dropping and choosing them into the vault's attachment folder, and decoding the
 //! ones the open note shows.
 
+use cosmic_ext_log::{debug, error, warning};
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,14 +11,14 @@ use cosmic::iced::clipboard::mime::AllowedMimeTypes;
 use cosmic::iced::widget::text_editor::{Action, Edit};
 use cosmic::widget::image::Handle;
 
-use crate::clip_read::read_data;
+use crate::clip_read::TooSlow;
 use notes_core::blocks::is_image_name;
 
 use super::dialogs::Keyboard;
 use super::extras::Slow;
 use super::page::on_found;
 use super::unsaved::Why;
-use super::{App, Message, log};
+use super::{App, Clip, Message, ScrapMsg};
 use crate::text::{OnePage, pictures_of};
 
 /// The widest a picture is decoded for the note column; bigger ones are shrunk for drawing only.
@@ -95,17 +96,6 @@ fn decode(path: &std::path::Path) -> Option<Handle> {
     ))
 }
 
-/// Clipboard text as a note file holds it.
-pub fn clean(text: String) -> String {
-    if text.contains(['\r', '\0']) {
-        text.replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .replace('\0', "")
-    } else {
-        text
-    }
-}
-
 fn read_plain() -> cosmic::iced::Task<Message> {
     on_found(crate::clip_read::read(), |text| {
         cosmic::iced::Task::done(Message::PastedText(text))
@@ -171,7 +161,7 @@ impl App {
                         self.x.img_cache.insert(path.clone(), h);
                     }
                     None => {
-                        log("a picture could not be decoded");
+                        warning!("picture-unreadable", "a picture could not be decoded");
                         continue;
                     }
                 }
@@ -189,21 +179,56 @@ impl App {
         let Some(id) = self.begin_paste() else {
             return Task::none();
         };
+        // One value pasted on an empty line becomes a card, when an app makes one of it.
+        let for_card = self.desk.get().is_some_and(|o| o.text.on_empty_line());
         if self.has_page() {
-            return arriving(id, super::page::read_clipboard());
+            return arriving(id, super::page::read_clipboard(for_card));
         }
         // Text wins over a picture of it, where text can be written. The rich view takes only pictures.
-        let read = if self.source_mode() {
-            super::page::read_words_or_picture(read_plain)
-        } else {
-            on_found(read_data::<ClipImage>(), |picture| match picture {
-                Some(ClipImage(bytes, ext)) => {
-                    cosmic::iced::Task::done(Message::Pasted((bytes, ext)))
-                }
-                None => read_plain(),
-            })
+        let source = self.source_mode();
+        let plain = move |d| match d {
+            Some(Clip::Picture(..)) if source => super::page::read_words_or_picture(read_plain),
+            Some(Clip::Card(bytes)) => cosmic::iced::Task::done(Message::PastedCard(bytes)),
+            Some(Clip::Picture(bytes, ext)) => {
+                cosmic::iced::Task::done(Message::Pasted((bytes, ext)))
+            }
+            Some(Clip::Markdown(text)) => cosmic::iced::Task::done(Message::PastedText(Some(text))),
+            None => read_plain(),
         };
-        arriving(id, read.map(cosmic::Action::App))
+        let read = on_found(crate::clip_read::read_data::<Clip>(), move |d| {
+            if !for_card || matches!(d, Some(Clip::Card(_) | Clip::Markdown(_))) {
+                return plain(d);
+            }
+            // A spreadsheet offers a picture of the cell too, which comes after the cell itself.
+            let d = std::sync::Arc::new(std::sync::Mutex::new(Some(d)));
+            super::paste_card::read_offer(false).then(move |offer| match offer {
+                Err(TooSlow) => cosmic::iced::Task::done(Message::PasteSlow),
+                Ok(Some(offer)) if super::paste_card::one_value(&offer.text) => {
+                    cosmic::iced::Task::done(Message::Scrap(ScrapMsg::Offered(offer)))
+                }
+                Ok(_) => plain(d.lock().unwrap_or_else(|e| e.into_inner()).take().flatten()),
+            })
+        });
+        arriving(
+            id,
+            super::paste_card::file_or(read).map(cosmic::Action::App),
+        )
+    }
+
+    /// "Paste as Card": whatever is selected on the clipboard, wherever the caret is.
+    pub(super) fn paste_as_card(&mut self) -> Task<Message> {
+        let Some(id) = self.begin_paste() else {
+            return Task::none();
+        };
+        let read = super::paste_card::read_offer(true).map(|offer| match offer {
+            Err(TooSlow) => Message::PasteSlow,
+            Ok(Some(offer)) => Message::Scrap(ScrapMsg::Offered(offer)),
+            Ok(None) => Message::Scrap(ScrapMsg::NothingForCard),
+        });
+        arriving(
+            id,
+            super::paste_card::file_or(read).map(cosmic::Action::App),
+        )
     }
 
     pub(super) fn pasted(&mut self, (bytes, ext): (Vec<u8>, String)) -> Task<Message> {
@@ -216,8 +241,11 @@ impl App {
 
     /// Text from the clipboard goes into the source; the rich view takes only pictures.
     pub(super) fn pasted_text(&mut self, t: Option<String>) -> Task<Message> {
-        match t.map(clean) {
+        match t.map(super::scrap::clean) {
             Some(t) if !t.is_empty() && self.has_page() => self.paste_text(t),
+            Some(t) if !t.is_empty() && self.writes_on() => {
+                self.go_on(Action::Edit(Edit::Paste(Arc::new(t))))
+            }
             Some(t) if self.source_mode() && !t.is_empty() => {
                 self.on_edit(Action::Edit(Edit::Paste(Arc::new(t))))
             }
@@ -258,9 +286,11 @@ impl App {
         }
     }
 
-    /// Copies the picture files into the attachment folder and links them.
+    /// Copies the picture files into the attachment folder and links them, and asks for a card of each file that an
+    /// app speaks for.
     pub(super) fn dropped(&mut self, paths: Vec<PathBuf>) -> Task<Message> {
-        let pics = paths
+        let mut tasks = self.cards_of_files(&paths);
+        let pics: Vec<_> = paths
             .iter()
             .filter(|p| is_image_name(&p.to_string_lossy()))
             .filter_map(|p| {
@@ -270,7 +300,11 @@ impl App {
                 Some((Some(stem), bytes, ext))
             })
             .collect();
-        self.add_pictures(pics)
+        if pics.is_empty() && tasks.is_empty() {
+            return self.small_failure(crate::fl!("drop-not-usable"));
+        }
+        tasks.push(self.add_pictures(pics));
+        Task::batch(tasks)
     }
 
     /// Saves each picture (named `Pasted image DATE` when it has no name) and puts one `![[name]]` line per picture
@@ -289,7 +323,7 @@ impl App {
             match saved {
                 Ok(a) => lines.push(format!("![[{}]]", a.name)),
                 Err(e) => {
-                    log("saving a picture failed");
+                    error!("picture-failed", "saving a picture failed");
                     refused = Some(Why::of(&e));
                 }
             }
@@ -298,7 +332,7 @@ impl App {
         if lines.is_empty() {
             return said;
         }
-        log(&format!("{} pictures added", lines.len()));
+        debug!("notes", "{} pictures added", lines.len());
         let save = self.change(|t| {
             t.add_pictures(lines);
             true
@@ -309,6 +343,9 @@ impl App {
 
     /// Whether the drop target should accept these types.
     pub fn drop_mimes() -> Vec<Cow<'static, str>> {
-        vec![Cow::Borrowed("text/uri-list")]
+        vec![
+            Cow::Borrowed(scrap_core::MIME),
+            Cow::Borrowed("text/uri-list"),
+        ]
     }
 }

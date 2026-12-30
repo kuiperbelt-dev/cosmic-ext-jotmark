@@ -55,6 +55,14 @@ impl Document {
         }
     }
 
+    /// Markdown of formatted text for one line, or its plain text where that has blocks.
+    pub(crate) fn words_of(&self, from: &Formatted) -> String {
+        match self.read_html(&from.html, &Limit::of_paste(Instant::now)) {
+            Some((words, false)) => words,
+            _ => from.plain.clone(),
+        }
+    }
+
     /// The Markdown, and whether it is for lines of its own.
     #[cfg(feature = "html")]
     fn read_html(&self, html: &[u8], limit: &Limit) -> Option<(String, bool)> {

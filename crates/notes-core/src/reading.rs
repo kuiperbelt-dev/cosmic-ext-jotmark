@@ -2,7 +2,8 @@
 //! note says the same in the list, the search, the links and the editor. This is the only module that asks it; the
 //! others work with what they get here.
 //!
-//! Pictures are Jotmark's own and unknown to that crate.
+//! Two things are Jotmark's own and unknown to that crate: pictures, and lines that stand for a thing of another app
+//! (`blocks::scrap_link`).
 
 use std::ops::Range;
 
@@ -20,6 +21,11 @@ pub const SYNTAX: Syntax = Syntax {
 /// The lines of a text and what each of them is.
 pub(crate) fn read(text: &str) -> md::Document {
     md::Document::with_syntax(text, SYNTAX)
+}
+
+/// HTML as Markdown. `None` when it says nothing that its text does not.
+pub(crate) fn from_html(html: &str) -> Option<String> {
+    md::from_html(html.as_bytes(), &SYNTAX).map(|made| made.markdown)
 }
 
 /// The parts of a line that are read by themselves: the text behind its bullet, `#` or `>`, or each cell of a table.

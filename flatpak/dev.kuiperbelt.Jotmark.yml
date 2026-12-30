@@ -19,6 +19,9 @@ finish-args:
   # password is kept through the Secret portal.
   - --filesystem=xdg-documents/Notes:create
   - --filesystem=~/Notes
+  # Live cards of reminders: reading them, and checking them off. Every other app with cards needs its two names here too.
+  - --talk-name=dev.kuiperbelt.Listastic.Scrap
+  - --talk-name=dev.kuiperbelt.Listastic.ScrapActions
   # COSMIC's theme, fonts and clock settings; only the app's own settings are written.
   - --filesystem=xdg-config/cosmic:ro
   - --filesystem=xdg-config/cosmic/dev.kuiperbelt.Jotmark:create

@@ -238,8 +238,9 @@ pub fn state_line(app: &App) -> Element<'_, Message> {
             .push(container(sign_in_button()).padding([0, sp.space_xs]))
             .into(),
         // The question that stopped sync is asked again from here.
-        Some(Status::Paused) => button::custom(line)
+        Some(Status::Paused) => button::custom(container(line).center_y(Length::Fill))
             .padding(0)
+            .height(Length::Fixed(sp.space_l.into()))
             .width(Length::Fill)
             .class(list_item())
             .on_press(Message::Sync(SyncMsg::AskShow))
@@ -433,7 +434,7 @@ pub fn merged_line(app: &App) -> Option<Element<'_, Message>> {
             })
             .on_press(Message::Sync(SyncMsg::MergeShow)),
         )
-        .push(button::text(fl!("merged-undo")).on_press(Message::Sync(SyncMsg::MergeUndo)));
+        .push(button::standard(fl!("merged-undo")).on_press(Message::Sync(SyncMsg::MergeUndo)));
     let mut col = column::with_capacity(2)
         .spacing(sp.space_xxs)
         .push(pill(line));
@@ -738,7 +739,7 @@ pub fn conflict_pane(app: &App) -> Element<'_, Message> {
         };
         n += 1;
     }
-    let two: Element<'_, Message> = button::text(fl!("conflict-two"))
+    let two: Element<'_, Message> = button::standard(fl!("conflict-two"))
         .on_press(Message::Sync(SyncMsg::ConflictTwoNotes))
         .into();
     let by_hand: Option<Element<'_, Message>> = (clashes > 0).then(|| {

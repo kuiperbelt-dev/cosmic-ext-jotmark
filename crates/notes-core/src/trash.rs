@@ -12,7 +12,7 @@ use chrono::{DateTime, Local};
 
 use crate::folders::moved;
 use crate::frontmatter::Document;
-use crate::markdown::{self, Page};
+use crate::markdown::Page;
 use crate::rename::rewrite_links;
 use crate::vault::{Vault, folder_of, join_rel, split_ext, unique_name};
 
@@ -243,9 +243,9 @@ impl Vault {
                 let text = String::from_utf8_lossy(&fs::read(e.path()).ok()?).into_owned();
                 let body = Document::parse(&text).body_lf();
                 let stem = name.trim_end_matches(".md");
-                let title = Page::read(&body).listed_as(stem, self.first_line_titles);
+                let (title, preview) = self.titled(stem, &Page::read(&body));
                 Some(Trashed {
-                    preview: markdown::preview(&body, &title),
+                    preview,
                     folder: origins
                         .iter()
                         .find(|o| o.name == name)

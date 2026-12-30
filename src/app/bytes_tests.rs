@@ -53,6 +53,10 @@ const NOTES: &[(&str, &str)] = &[
         "![[pic.png]]\n![a](pic.png)\n![a|300](pic.png) beside\n![gone](gone.png)\n",
     ),
     (
+        "Card.md",
+        "# Card\n\n[Buy milk](scrap://org.example.Todo/milk)\n\n- [Buy milk](scrap://org.example.Todo/milk)\n",
+    ),
+    (
         "Lists.md",
         "3. three\n7. seven\n1. one\n\n* a\n+ b\n-   c\n\t- d\n- [X] e\n- [ ]\n-\n1)\n",
     ),

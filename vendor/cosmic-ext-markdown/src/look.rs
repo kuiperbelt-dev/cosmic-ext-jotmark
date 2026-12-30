@@ -24,6 +24,8 @@ pub(crate) struct Look {
     pub indent: f32,
     /// Room at the sides of code.
     pub code_pad: f32,
+    /// Room above and below the text of a cell of a table, and at its sides.
+    pub cell: (f32, f32),
     /// The bar beside a quote.
     pub bar: f32,
 }
@@ -42,8 +44,10 @@ impl Look {
                 ..c.palette.ext_yellow.into()
             },
             code: behind_code(c),
-            indent: c.spacing.space_m.into(),
+            // Never so narrow that a check box touches its text.
+            indent: f32::from(c.spacing.space_m).max(crate::parts::CLICK),
             code_pad: c.spacing.space_xs.into(),
+            cell: (c.spacing.space_xxs.into(), c.spacing.space_xs.into()),
             bar: 3.0,
         }
     }

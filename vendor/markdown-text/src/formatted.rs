@@ -26,7 +26,7 @@ pub(crate) enum Sort {
     Fence,
     /// A rule or an element of the app: before it and behind it.
     Thing,
-    /// It is on show as it is: a table, or a line that the app has just claimed.
+    /// A table, whose cells have ways of their own, or a line that the app has just claimed, which is on show as it is.
     AsItIs,
 }
 
@@ -71,6 +71,7 @@ impl Document {
 
     pub(crate) fn reveal_formatted(&self, line: usize) -> Reveal {
         match self.open_link {
+            _ if self.is_drawn_table(line) => Reveal::Hidden,
             _ if self.sort(line) == Sort::AsItIs => Reveal::All,
             Some(p) if p.line == line => Reveal::Link(p.col),
             _ => Reveal::Hidden,
@@ -152,6 +153,9 @@ impl Document {
     pub(crate) fn ends_of(&self, line: usize) -> Option<(Pos, Pos)> {
         let l = &self.lines()[line];
         let len = l.text().len();
+        if self.is_drawn_table(line) {
+            return self.ends_of_row(line);
+        }
         let (first, last) = match self.sort(line) {
             Sort::Text => {
                 let v = self.letters_of(line);
@@ -207,6 +211,7 @@ impl Document {
     pub(crate) fn snapped(&self, p: Pos) -> Pos {
         let l = &self.lines()[p.line];
         match self.sort(p.line) {
+            Sort::AsItIs if self.is_drawn_table(p.line) => self.snapped_in_table(p),
             Sort::Code | Sort::AsItIs => p,
             Sort::Thing if p.col == 0 => p,
             Sort::Thing => Pos::new(p.line, l.text().len()),
@@ -288,6 +293,9 @@ impl Document {
         beyond: bool,
     ) -> Pos {
         let place = Pos::new(line, shown.to_source(at, before));
+        if self.is_drawn_table(line) {
+            return self.snapped_in_table(place);
+        }
         let place = match self.sort(line) {
             Sort::Text if self.is_formatted() => {
                 let v = self.letters_of(line);
@@ -346,6 +354,9 @@ impl Document {
 
     /// One letter on or back. The caret is on the side of the letter that it came over.
     pub(crate) fn next_stop(&self, p: Pos, on: bool) -> Pos {
+        if self.is_drawn_table(p.line) {
+            return self.next_in_table(p, on, false);
+        }
         let cross = || self.beyond(p.line, on).unwrap_or(p);
         if matches!(self.sort(p.line), Sort::Thing | Sort::Fence) {
             let ends = self.ends_of(p.line);
@@ -370,6 +381,9 @@ impl Document {
 
     /// To the end of the next word or the start of the one before.
     pub(crate) fn next_word_stop(&self, p: Pos, on: bool) -> Pos {
+        if self.is_drawn_table(p.line) {
+            return self.next_in_table(p, on, true);
+        }
         if matches!(self.sort(p.line), Sort::Thing | Sort::Fence) {
             return self.next_stop(p, on);
         }
@@ -397,6 +411,9 @@ impl Document {
     /// The word or sign at a place.
     pub(crate) fn word_at_stop(&self, p: Pos) -> Option<Range<usize>> {
         let len = self.lines()[p.line].text().len();
+        if self.is_drawn_table(p.line) {
+            return self.word_in_table(p);
+        }
         if matches!(self.sort(p.line), Sort::Thing | Sort::Fence) {
             return (self.sort(p.line) == Sort::Thing).then_some(0..len);
         }

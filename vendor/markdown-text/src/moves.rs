@@ -87,6 +87,16 @@ impl Document {
         };
         let line = &self.lines()[to];
         let mut col = if to == c.line { c.col } else { usize::MAX };
+        if to != c.line && self.is_drawn_table(to) {
+            // Within a table to the cell of the same column.
+            let column = if line.block().contains(&c.line) {
+                self.column_at(c)
+            } else {
+                shape.column(self.columns(to), x)
+            };
+            let cells = self.drawn_cells(to);
+            col = cells.get(column).or(cells.last()).map_or(0, |c| c.start);
+        }
         let mut hit = (0, false);
         // The place decides what is open and that decides the place; it settles at once or after one more look.
         for _ in 0..3 {
@@ -107,10 +117,14 @@ impl Document {
     }
 
     /// The first or last place that Up and Down lead to.
-    fn edge_of_text(&self, last: bool) -> Pos {
+    fn edge_of_text(&self, at_end: bool) -> Pos {
         let line = self.caret.line;
+        if self.is_drawn_table(line) {
+            let (first, last) = self.ends_of_cell(self.caret);
+            return if at_end { last } else { first };
+        }
         let ends = self.is_formatted().then(|| self.ends_of(line)).flatten();
-        match (last, ends) {
+        match (at_end, ends) {
             (true, Some((_, end))) => end,
             (false, Some((start, _))) => start,
             (true, None) => Pos::new(line, self.lines()[line].text().len()),
@@ -188,6 +202,24 @@ impl Document {
         } else {
             self.anchor = None;
         }
+        let was = self.selection();
+        self.go(m, old, shape);
+        if select && self.is_formatted() {
+            let on = self.caret > old;
+            self.take_whole_tables();
+            if was.is_some() && self.selection() == was && self.is_drawn_table(old.line) {
+                // All of a table is selected or none of it, so the next step is beyond it.
+                let block = self.lines()[old.line].block();
+                let edge = if on { block.end - 1 } else { block.start };
+                if let Some(to) = self.beyond(edge, on) {
+                    self.caret = to;
+                    self.take_whole_tables();
+                }
+            }
+        }
+    }
+
+    fn go(&mut self, m: Motion, old: Pos, shape: &mut dyn Shape) {
         match m {
             Motion::Left => self.put_caret(self.next_place(old, false)),
             Motion::Right => self.put_caret(self.next_place(old, true)),
@@ -238,6 +270,10 @@ impl Document {
 
     pub(crate) fn select_line(&mut self) {
         let line = self.caret.line;
+        if self.is_drawn_table(line) {
+            let (first, last) = self.ends_of_cell(self.caret);
+            return self.select(first, last);
+        }
         let ends = self.is_formatted().then(|| self.ends_of(line)).flatten();
         if let Some((first, last)) = ends {
             return self.select(first, last);

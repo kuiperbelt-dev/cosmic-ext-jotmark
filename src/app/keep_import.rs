@@ -1,6 +1,7 @@
 //! File > Import from Google Keep: choose an export, look at what it holds, then import. Reading and writing run off
 //! the window's thread.
 
+use cosmic_ext_log::{debug, error};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,7 +13,7 @@ use notes_core::keep::{self, Export, Found, Limits, Options, Seen, Summary};
 
 use cosmic::widget::toaster::Toast;
 
-use super::{App, Message, focus_dialog, log};
+use super::{App, Message, focus_dialog};
 use crate::fl;
 use crate::leave::Writing;
 
@@ -227,7 +228,7 @@ impl App {
                 self.x.found = found;
                 // The keyboard goes to it as it shows up, and stays where it is after that.
                 if appeared {
-                    log("an export is in the download folder");
+                    debug!("notes", "an export is in the download folder");
                     return focus_dialog();
                 }
             }
@@ -293,17 +294,18 @@ impl App {
                 );
             }
             ImportMsg::Finished(None) => {
-                log("an import could not run");
+                error!("import-failed", "an import could not run");
                 self.x.import = ImportState::Failed(fl!("import-failed"));
                 return focus_dialog();
             }
             ImportMsg::Finished(Some(summary)) => {
-                log(&format!(
+                debug!(
+                    "notes",
                     "import done: {} notes, {} files, {} left out",
                     summary.notes,
                     summary.files,
                     summary.skipped.len()
-                ));
+                );
                 // Only the import's own folders: another change waits for the watcher, which reloads the open note.
                 for folder in [keep::FOLDER, keep::ARCHIVE_FOLDER] {
                     self.vault.sync_path(&self.vault.root().join(folder));

@@ -199,6 +199,7 @@ impl Vault {
             self.base.rename(n, &moved(n, from, to));
         }
         trash::follow_move(&self.root, from, to);
+        crate::order::update(&self.root, |o| o.rename(from, to));
         self.rescan();
         Ok(())
     }

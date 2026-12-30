@@ -556,7 +556,8 @@ fn a_check_box_flips_its_line_and_moves_nothing() {
     let mut s = open("para **b**\n- [ ] one\n  - [x] two");
     go(&mut s, 0, 7);
     let before = (caret(&s), s.app.content.document().open_lines(), top(&s, 2));
-    click(&mut s, 8.0, 31.0);
+    // In the room beside the first box, and on the second one.
+    click(&mut s, 21.0, 31.0);
     click(&mut s, 32.0, 52.0);
     assert_eq!(s.app.content.text(), "para **b**\n- [x] one\n  - [ ] two");
     assert_eq!(
@@ -666,8 +667,11 @@ fn the_switch_to_text_keeps_the_caret_and_its_place() {
 fn a_click_in_a_table_goes_to_its_cell() {
     let mut s = open("| a | b |\n| - | - |\n| one | two |\n| x | y |\nend");
     go(&mut s, 4, 0);
-    click(&mut s, 250.0, 60.0);
-    assert_eq!(caret(&s), (2, 8));
+    click(&mut s, 215.0, 60.0);
+    assert_eq!(caret(&s), (2, 9));
+    // Beside the words it is their end, and a second click selects the word.
+    click(&mut s, 300.0, 60.0);
+    assert_eq!(caret(&s), (2, 11));
 }
 
 #[test]

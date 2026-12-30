@@ -7,7 +7,10 @@ For installing, building and known limits, see the [README](../README.md).
 ## Contents
 
 - [The window](#the-window)
+- [Cards](#cards)
+- [Your own order](#your-own-order)
 - [Writing](#writing)
+- [Live cards](#live-cards)
 - [Organizing](#organizing)
 - [Deleting and restoring](#deleting-and-restoring)
 - [Quick Note](#quick-note)
@@ -27,20 +30,64 @@ Times are shown on the 12 or 24-hour clock set for the COSMIC time applet, or yo
 
 Notes are kept in `Documents/Notes` unless you pick another folder in Settings (Ctrl+,). Any folder of Markdown files works, including an Obsidian vault. Folders on disk are the folders in the app. See [Folders](#folders).
 
+## Cards
+
+![Notes as cards, some with a colored outline](images/cards.png)
+
+**View > Cards**, or the first button by the list's title, shows your notes as cards. **View > List**, or the button again, goes back. The second button switches between newest first and your own order.
+
+- A card shows the note's first picture, its title, the first lines, check boxes, its folder and its tags.
+- Pinned notes come first, then the others. Search results are cards too.
+- Click a card to open the note over the others. Close it with Escape, the close button or a click beside it.
+- Enter opens the marked card. The arrow keys move from card to card.
+- Right-click a card for its menu. Drag it onto a folder to move it.
+- In a narrow window an open note fills the window, with a Back button.
+- Recently deleted and Conflicts are always shown as a list.
+
+## Your own order
+
+**View > Newest first** shows the note changed last on top. **View > My order** keeps notes where you put them.
+
+- Drag a note or card to another place. A line shows where it will land. This switches to My order.
+- Alt+Up and Alt+Down (or Ctrl+Up and Ctrl+Down) move the selected note.
+- A note stays in its place when you edit, rename or move it.
+- New notes, also ones from another device, go on top, below the pinned ones.
+- Pinned notes have an order of their own.
+- There is one order for all notes. Folders and tags show their notes in it.
+- Search results cannot be reordered.
+- The order is kept in the file `.jotmark-order` in your notes folder, and syncs with it.
+- If two computers both changed the order, they are combined without asking.
+
 ## Writing
 
 Press Ctrl+N and type. The note saves a second after you stop. A new note is named after its first heading (a line starting with `# `).
 
-A note looks finished while you write: there are no Markdown signs. Click in the text, or press Enter in the list, and write. The buttons above the note and the Format menu make text bold, or a line a heading or a list. Markdown that you type works too: `**bold**`, `# ` for a heading, `- ` for a list; one undo right after gives back the signs. Tables show their Markdown while you are in them.
+A note looks finished while you write: there are no Markdown signs. Click in the text, or press Enter in the list, and write. The buttons above the note and the Format menu make text bold, or a line a heading or a list. Markdown that you type works too: `**bold**`, `# ` for a heading, `- ` for a list; one undo right after gives back the signs.
+
+In a table, click a cell and write. Tab goes to the next cell, and past the last one it adds a row. Enter goes to the cell below, and from the last row out of the table. **Format > Table** makes a table, and adds or deletes rows and columns.
 
 Ctrl+Shift+M shows the exact text of the note (**View > Markdown**), and brings you back. To go back to the earlier editor, turn off **New editor** in Settings.
 
 - **Checklists:** Ctrl+Shift+L makes a line a checklist item. Ctrl+Enter ticks it. Enter starts the next item.
 - **Links:** type `[[` or press Ctrl+K and pick a note. Clicking a link opens that note.
 - **Pictures:** paste with Ctrl+V, drop a file on the note, or use the picture button. The file is copied into the `attachments` folder, or the one your Obsidian settings name.
+- **Picture size:** drag the lower right corner. Double-click the corner for the normal size. The width is written in the note as `![[picture.png|300]]`, which Obsidian reads too; the picture file stays as it is.
 - **Tags:** write `#tag` in the text, or press Ctrl+T and add one. Removing a tag can be undone.
+- **Colors:** right-click a note, or press the round button above it. **+** makes a color of your own; the last six stay. The color is a line in the note's file, such as `color: green`.
 
 If another program changes the open note, the app shows the new text. If you were typing at that moment, both changes are combined, or the other version is kept as a second note named `(conflict …)`.
+
+## Live cards
+
+Copy a reminder in Listastic with Ctrl+C, or drag it, and put it into a note on a line of its own. It becomes a card that stays in step with Listastic.
+
+- Check it off or change its day there or here. Both show it.
+- The arrow on the card shows the rest of it, and which app it belongs to.
+- The card works while Listastic is open. Otherwise it shows what was true last, and since when.
+- In the file it is one ordinary link, such as `[Buy milk](scrap://…)`.
+- Deleting the line from the note leaves the reminder in Listastic.
+
+Other apps can offer cards too. [Scrap](https://github.com/kuiperbelt-dev/scrap) describes how.
 
 ## Organizing
 
@@ -85,9 +132,9 @@ The Flatpak cannot set up the key itself. Add a custom shortcut in COSMIC Settin
 
 ![The import preview](images/keep-import.png)
 
-Notes go into a Keep folder, and archived ones into Keep archive. Titles, text, checklists, labels (as tags), pins, dates and pictures come across. Recordings are copied into the attachments folder and named in the note. Bold, italic and crossed-out words stay so.
+Notes go into a Keep folder, and archived ones into Keep archive. Titles, text, checklists, labels (as tags), colors, pins, dates and pictures come across. Recordings are copied into the attachments folder and named in the note. Bold, italic and crossed-out words stay so.
 
-Not carried over: note colors, sharing, underlining, headings and reminders. A few words stay plain where Markdown cannot mark them, such as italics inside a word. Notes in Keep's trash are left out. The report lists what was left out. A picture that is missing from the export does not come with a later import of the same note.
+Not carried over: sharing, underlining, headings and reminders. A few words stay plain where Markdown cannot mark them, such as italics inside a word. Notes in Keep's trash are left out. The report lists what was left out. A picture that is missing from the export does not come with a later import of the same note.
 
 You can import again, from the same export or a new one. Only notes that are not here yet are added, so archived notes you left out can be brought later. Notes you changed or moved here stay as you left them, so later edits made in Keep do not come across. A note you deleted stays deleted while it is in Recently deleted. Once it is gone from there, importing brings it back.
 
@@ -172,6 +219,7 @@ The same list is in the app under View > Keyboard shortcuts….
 | Ctrl+F | Search |
 | Ctrl+D | Pin or unpin |
 | F2 | Rename |
+| Alt+Up, Alt+Down, Ctrl+Up, Ctrl+Down | Move the selected note in My order |
 | Ctrl+T | Tags |
 | Ctrl+Z | Undo |
 | Ctrl+Shift+Z, Ctrl+Y | Redo |

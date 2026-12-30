@@ -41,7 +41,7 @@ pub fn is_hidden(root: &Path, path: &Path) -> bool {
 
 impl Watcher {
     /// Watches `root` and everything under it. Paths of created, changed, renamed and removed
-    /// entries arrive on the receiver; hidden paths are left out.
+    /// entries arrive on the receiver; hidden paths are left out, all but the order file.
     pub fn start(root: &Path) -> notify::Result<(Watcher, Receiver<PathBuf>)> {
         let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
         Watcher::watch(root, on_document_portal(&mounts, root).then_some(POLL))
@@ -57,7 +57,8 @@ impl Watcher {
                 return;
             }
             for p in ev.paths {
-                if !is_hidden(&base, &p) {
+                // The order file is hidden, and another computer or sync may change it.
+                if !is_hidden(&base, &p) || p == base.join(crate::order::FILE) {
                     let _ = tx.send(p);
                 }
             }

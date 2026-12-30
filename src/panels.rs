@@ -234,7 +234,7 @@ pub fn trash_pane(app: &App) -> Element<'_, Message> {
     let page = container(
         container(match &app.x.trash_text {
             Some(text) => crate::page_view::read_only(app, text),
-            None => widget::scrollable(rich::view(&t.body, &app.x.images))
+            None => widget::scrollable(rich::view(&t.body, &app.x.images, app.things(false)))
                 .height(Length::Fill)
                 .into(),
         })

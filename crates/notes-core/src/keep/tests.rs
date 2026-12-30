@@ -126,6 +126,8 @@ fn archived_notes_go_to_their_folder_and_trashed_ones_are_counted_only() {
         (1, 1, 1, 1, 1)
     );
     assert_eq!(files(v.root()), vec!["Keep archive/Old list.md"]);
+    let text = std::fs::read_to_string(v.root().join("Keep archive/Old list.md")).unwrap();
+    assert!(text.contains("\ncolor: red\n"), "{text}");
 }
 
 #[test]

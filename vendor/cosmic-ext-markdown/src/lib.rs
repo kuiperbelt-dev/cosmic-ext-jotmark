@@ -7,6 +7,7 @@
 
 mod binding;
 mod bubble;
+mod cells;
 pub mod clipboard;
 mod content;
 mod draw;

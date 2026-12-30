@@ -152,7 +152,7 @@ fn menu_of<'a>(app: &'a App, target: &MenuTarget) -> Element<'a, Message> {
     let sp = theme::spacing();
     // Choosing an entry closes the menu first.
     let pick = |label: String, then: Message| entry(label, Message::FromMenu(Box::new(then)));
-    let mut col = column::with_capacity(4).spacing(sp.space_xxxs);
+    let mut col = column::with_capacity(6).spacing(sp.space_xxxs);
     match target {
         MenuTarget::Folder(f) => {
             col = col.push(pick(fl!("new-folder"), msg(FolderMsg::New(f.clone()))));
@@ -187,7 +187,11 @@ fn menu_of<'a>(app: &'a App, target: &MenuTarget) -> Element<'a, Message> {
                     fl!("move-to"),
                     msg(FolderMsg::AskMove(MoveWhat::Note(rel.clone()))),
                 ))
-                .push(pick(fl!("delete-note"), Message::DeleteNote));
+                .push(pick(fl!("delete-note"), Message::DeleteNote))
+                .push(widget::divider::horizontal::default())
+                .push(crate::colors::swatches(app, |m| {
+                    Message::FromMenu(Box::new(Message::Color(m)))
+                }));
         }
     }
     popup_box(col, MENU_W)

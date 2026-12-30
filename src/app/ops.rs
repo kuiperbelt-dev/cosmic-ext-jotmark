@@ -1,6 +1,7 @@
 //! What the window does with the open note and the vault: editing with undo, links, the `[[` popup, selection by key,
 //! deleting with undo, and switching the notes folder.
 
+use cosmic_ext_log::{debug, error};
 use cosmic_ext_parts::search;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -15,7 +16,7 @@ use notes_core::Vault;
 use super::dialogs::Keyboard;
 use super::last::Gone;
 use super::unsaved::Why;
-use super::{App, Drawer, Message, NARROW_W, Nav, Pane, log, start_watcher};
+use super::{App, Drawer, Message, NARROW_W, Nav, Pane, picture_titles, start_watcher};
 use crate::editing;
 use crate::fl;
 use crate::history::Kind;
@@ -58,6 +59,11 @@ pub(super) fn choose_vault() -> Task<Message> {
 
 impl App {
     /// Whether the open note shows its Markdown text.
+    /// A view of notes that can only be read is on show.
+    pub(crate) fn trash_or_conflicts(&self) -> bool {
+        matches!(self.nav, Nav::Trash | Nav::Conflicts)
+    }
+
     pub fn source_mode(&self) -> bool {
         self.desk.get().is_some_and(|o| o.text.is_markdown())
     }
@@ -134,7 +140,10 @@ impl App {
             Ok(mut c) => {
                 std::thread::spawn(move || c.wait());
             }
-            Err(_) => log("the Quick Note window could not be started"),
+            Err(_) => error!(
+                "quick-note-failed",
+                "the Quick Note window could not be started"
+            ),
         }
     }
 
@@ -164,6 +173,8 @@ impl App {
         }
         if self.x.rename_input.is_some() {
             self.x.rename_input = None;
+        } else if self.x.picker.is_some() {
+            self.x.picker = None;
         } else if self.x.link.is_some() {
             self.x.link = None;
         } else if self.x.purge_ask.is_some() {
@@ -180,10 +191,16 @@ impl App {
             self.x.drawer = None;
         } else if self.popup.is_some() {
             self.popup = None;
-        } else if self.x.tags_open {
+        } else if self.x.tags_open || self.x.colors_open {
             self.x.tags_open = false;
+            self.x.colors_open = false;
         } else if self.x.folder_edit.is_some() {
             self.x.folder_edit = None;
+        } else if self.cards_view() && self.pane == Pane::Editor {
+            // A key that a part of the note took, such as the resizing of a picture, was for that part.
+            if !captured {
+                return self.close_card();
+            }
         } else if !self.query.is_empty() {
             self.query.clear();
             self.refresh_list();
@@ -361,20 +378,26 @@ impl App {
     }
 
     /// The note list's keys, when no widget used them.
-    pub(super) fn on_list_key(&mut self, key: &Key) -> Task<Message> {
+    pub(super) fn on_list_key(&mut self, key: &Key, mods: Modifiers) -> Task<Message> {
         if matches!(self.nav, Nav::Trash | Nav::Conflicts) || self.writes_in_page() {
             return Task::none();
         }
-        if self.narrow && self.pane == Pane::Editor {
+        if self.paged() && self.pane == Pane::Editor {
             return Task::none();
         }
-        let Some(Does::List(what)) =
-            keymap::find(key, Modifiers::empty(), |d| matches!(d, Does::List(_)))
-        else {
-            return Task::none();
+        use cosmic::iced::core::keyboard::key::Named;
+        let what = match keymap::find(key, mods, |d| matches!(d, Does::List(_))) {
+            Some(Does::List(what)) => what,
+            // Cards stand side by side too.
+            _ if !mods.is_empty() => return Task::none(),
+            _ if self.cards_view() && *key == Key::Named(Named::ArrowLeft) => ListKey::Up,
+            _ if self.cards_view() && *key == Key::Named(Named::ArrowRight) => ListKey::Down,
+            _ => return Task::none(),
         };
         let notes = self.listed();
         match what {
+            ListKey::MoveUp => self.move_selected(false),
+            ListKey::MoveDown => self.move_selected(true),
             ListKey::Up
             | ListKey::Down
             | ListKey::First
@@ -393,9 +416,12 @@ impl App {
                 Task::none()
             }
             ListKey::Open if self.desk.get().is_some() => {
-                if self.narrow {
+                if self.paged() {
                     self.pane = Pane::Editor;
-                    return Task::none();
+                    // A large card is written in at once.
+                    if self.narrow || !self.has_page() {
+                        return Task::none();
+                    }
                 }
                 if self.has_page() {
                     // Its caret is where it was left.
@@ -429,7 +455,7 @@ impl App {
         self.popup = None;
         self.refresh_list();
         self.select_near(place);
-        if self.narrow {
+        if self.paged() {
             self.pane = Pane::List;
         }
         self.offer_restore(Gone {
@@ -458,7 +484,7 @@ impl App {
                     back = Some(rel);
                 }
                 Err(e) => {
-                    log("restoring a deleted note failed");
+                    error!("restore-failed", "restoring a deleted note failed");
                     failed = Some(Why::of(&e));
                 }
             }
@@ -467,7 +493,10 @@ impl App {
             self.query.clear();
             self.refresh_list();
             self.open_note(&rel);
-            self.show_editor();
+            // Among cards it is back in its place; a list shows it.
+            if !self.cards_view() {
+                self.show_editor();
+            }
         }
         match failed {
             Some(why) => self.say_refused(&why),
@@ -493,7 +522,10 @@ impl App {
         if narrow != self.narrow {
             self.narrow = narrow;
             self.sidebar_open = !narrow;
-            self.pane = Pane::List;
+            // Among cards the open note stays open, large or as a page.
+            if !self.cards_view() {
+                self.pane = Pane::List;
+            }
         }
     }
 
@@ -516,7 +548,7 @@ impl App {
             return;
         }
         let count = self.vault.len();
-        log(&format!("vault switched, {count} notes"));
+        debug!("notes", "vault switched, {count} notes");
         self.config.vault = path.to_string_lossy().into_owned();
         super::write_config(&self.config, self.config_handle.as_ref());
         let _ = self.toasts.push(
@@ -535,6 +567,7 @@ impl App {
             Ok(mut v) => {
                 v.set_merger(super::sync_ops::merge_texts);
                 v.set_first_line_titles(self.config.new_editor);
+                v.set_picture_titles(picture_titles());
                 v
             }
             Err(_) => return false,
@@ -554,6 +587,8 @@ impl App {
         self.x.moving = None;
         self.x.menu = None;
         self.watcher = None;
+        self.x.card_pictures.clear();
+        self.pane = Pane::List;
         self.watcher = start_watcher(vault.root(), &self.fs_tx);
         self.vault = vault;
         self.missing = false;

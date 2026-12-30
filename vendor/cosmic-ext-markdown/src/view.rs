@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use cosmic::iced::{Point, Rectangle, Size};
+use cosmic::iced::{Point, Rectangle, Size, Vector};
 use markdown_text::{Document, Line, LineKind, Pos, Reveal, Shape, Shown, show};
 
 use crate::look::{Look, ROW, size};
@@ -24,12 +24,12 @@ const TALL: f32 = 3.0 * ROW;
 
 /// A length in quarters of a pixel. Places are sums and differences of such lengths, which are exact: a row that is half a
 /// pixel down is drawn on the same pixel whichever way the text was scrolled there.
-fn quarter(length: f32) -> f32 {
+pub(crate) fn quarter(length: f32) -> f32 {
     (length * 4.0).round() / 4.0
 }
 
 #[derive(Default)]
-struct LineView {
+pub(crate) struct LineView {
     id: u64,
     shaped: Option<Rc<Shaped>>,
     /// How much of the Markdown is on show in `shaped`.
@@ -38,10 +38,11 @@ struct LineView {
     text: f32,
     /// Height of the text with its Markdown hidden, for a line that shows some.
     closed: Option<f32>,
-    /// Height of the table or element drawn for the line, once it is known.
+    /// Height of the element drawn for the line, once it is known.
     element: Option<f32>,
-    /// The tops of a drawn table's rows and the bottom of its last, from the table's top.
-    table_rows: Vec<f32>,
+    /// The cells of a row of a drawn table, and whether the caret was in one of them.
+    pub cells: Vec<Rc<Shaped>>,
+    pub has_caret: bool,
 }
 
 /// How much room is between two lines.
@@ -59,20 +60,19 @@ pub(crate) struct Part {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PartKind {
     Check(bool),
-    Table,
     Embed,
 }
 
 #[derive(Default)]
 pub(crate) struct View {
-    lines: Vec<LineView>,
+    pub(crate) lines: Vec<LineView>,
     /// Shaped lines asked for lately, so that a move and the layout after it shape a line once.
     recent: Vec<(u64, Rc<Shaped>)>,
     chunks: Chunks,
     revision: Option<u64>,
     edits: u64,
     look: Option<Look>,
-    width: f32,
+    pub(crate) width: f32,
     /// Height of the visible part.
     pub height: f32,
     /// As tall as the text.
@@ -109,7 +109,7 @@ pub(crate) struct Room {
 }
 
 impl View {
-    fn look(&self) -> Look {
+    pub(crate) fn look(&self) -> Look {
         self.look.unwrap_or_else(Look::now)
     }
 
@@ -313,6 +313,8 @@ impl View {
         let text = || {
             if v.shaped.is_some() || v.text > 0.0 {
                 v.text
+            } else if document.draws_cells(i) {
+                self.row_of_cells(line.kind(), ROW)
             } else {
                 self.guess(line)
             }
@@ -323,11 +325,7 @@ impl View {
                 let element = v.element.unwrap_or(quarter(height));
                 (0.0, if open { element.max(text()) } else { element })
             }
-            LineKind::TableHead if !open => {
-                let rows = line.block().len() as f32;
-                (0.0, v.element.unwrap_or(quarter(rows * 1.7 * ROW)))
-            }
-            LineKind::TableRule | LineKind::TableRow if !open => (0.0, 0.0),
+            LineKind::TableRule if !open => (0.0, 0.0),
             _ => (text(), 0.0),
         }
     }
@@ -340,10 +338,6 @@ impl View {
         }
         let height = |i| self.heights(document, i).0;
         match document.lines()[open.start].kind() {
-            LineKind::TableHead => match self.lines[open.start].element {
-                Some(drawn) => open.map(height).sum::<f32>() - drawn,
-                None => 0.0,
-            },
             LineKind::Embed { .. } => 0.0,
             _ => open
                 .map(|i| self.lines[i].closed.map_or(0.0, |c| height(i) - c))
@@ -447,8 +441,13 @@ impl View {
 
     // Shaping
 
-    fn shape(&mut self, line: &Line, shown: &Shown) -> Rc<Shaped> {
+    pub(crate) fn shape(&mut self, line: &Line, shown: &Shown) -> Rc<Shaped> {
         let kind = self.look_of(line);
+        let look = self.look();
+        let width = match shown.cell {
+            Some(cell) => self.cell_width(cell, &look),
+            None => self.width,
+        };
         let same = |s: &Shaped| s.shown == *shown && s.kind == kind;
         let known = self
             .recent
@@ -461,8 +460,8 @@ impl View {
             line,
             kind,
             shown.clone(),
-            self.width,
-            &self.look(),
+            width,
+            &look,
             &mut self.chunks,
         ));
         if self.recent.len() >= 8 {
@@ -475,13 +474,18 @@ impl View {
     /// Brings a line's shaped text up to date. True when a height changed.
     fn update_line(&mut self, document: &Document, i: usize) -> bool {
         let line = &document.lines()[i];
-        let drawn = matches!(
-            line.kind(),
-            LineKind::Embed { .. } | LineKind::TableHead | LineKind::TableRule | LineKind::TableRow
-        );
         let reveal = document.reveal(i);
+        if document.draws_cells(i) {
+            let height = self.shape_cells(document, i);
+            let v = &mut self.lines[i];
+            (v.shaped, v.closed) = (None, None);
+            return std::mem::replace(&mut v.text, height) != height;
+        }
+        let drawn = matches!(line.kind(), LineKind::Embed { .. } | LineKind::TableRule);
         if drawn && reveal == Reveal::Hidden {
-            return self.lines[i].shaped.take().is_some();
+            let v = &mut self.lines[i];
+            (v.text, v.closed) = (0.0, None);
+            return v.shaped.take().is_some();
         }
         let v = &self.lines[i];
         let kind = self.look_of(line);
@@ -501,6 +505,11 @@ impl View {
                 let shut = show(line, Reveal::Hidden, document.syntax());
                 (shut != shown).then(|| self.shape(line, &shut).height())
             }
+            Reveal::All if !document.is_as_text() => match line.kind() {
+                LineKind::TableRule => Some(0.0),
+                LineKind::TableHead | LineKind::TableRow => Some(self.shape_cells(document, i)),
+                _ => None,
+            },
             _ => None,
         };
         let v = &mut self.lines[i];
@@ -529,6 +538,7 @@ impl View {
                 l.shaped = None;
                 l.text = 0.0;
                 l.element = None;
+                l.cells.clear();
             }
         }
         let links = (document.syntax().note_links, document.syntax().tags);
@@ -536,6 +546,7 @@ impl View {
             self.links = links;
             for l in &mut self.lines {
                 l.reveal = None;
+                l.cells.clear();
             }
         }
         self.gaps = room.gaps;
@@ -597,6 +608,11 @@ impl View {
             let size = Size::new(1.0, (bottom - top).max(1.0));
             return Rectangle::new(Point::new(x, top), size);
         }
+        if document.draws_cells(at.line)
+            && let Some((place, s)) = self.cells(document, at.line).nth(document.column_at(at))
+        {
+            return s.caret(s.shown.to_shown(at.col), document.caret_before()) + place;
+        }
         match self.shaped(at.line) {
             Some(s) => {
                 let r = s.caret(s.shown.to_shown(at.col), document.caret_before());
@@ -611,8 +627,19 @@ impl View {
         let mut out = Vec::new();
         let seen = self.between(0.0, self.height);
         for i in seen.start.max(from.line)..seen.end.min(to.line + 1) {
+            let len = document.lines()[i].text().len();
+            let is_part = (i == from.line && from.col > 0) || (i == to.line && to.col < len);
+            if document.draws_cells(i) && is_part {
+                for (place, s) in self.cells(document, i) {
+                    let a = if i == from.line { from.col } else { 0 };
+                    let b = if i == to.line { to.col } else { len };
+                    let bytes = s.shown.to_shown(a)..s.shown.to_shown(b);
+                    out.extend(s.behind(bytes).into_iter().map(|r| r + place));
+                }
+                continue;
+            }
             let Some(s) = self.shaped(i) else {
-                // A drawn table or element is covered as a whole.
+                // A row of a drawn table and an element are covered as a whole.
                 let (a, b) = (self.top(i), self.bottom(i));
                 if b > a && (i > from.line || from.col == 0) {
                     out.push(Rectangle::new(
@@ -658,7 +685,6 @@ impl View {
                     _ => continue,
                 },
                 LineKind::Embed { .. } if !open || self.over(i) => (0.0, PartKind::Embed),
-                LineKind::TableHead if !open => (0.0, PartKind::Table),
                 _ => continue,
             };
             out.push(Part {
@@ -672,7 +698,7 @@ impl View {
     }
 
     /// Notes the real height of an element. True when the layout used another one.
-    pub fn measured(&mut self, part: &Part, height: f32, table_rows: Vec<f32>) -> bool {
+    pub fn measured(&mut self, part: &Part, height: f32) -> bool {
         if matches!(part.kind, PartKind::Check(_)) {
             return false;
         }
@@ -682,7 +708,6 @@ impl View {
             0.0
         };
         let v = &mut self.lines[part.line];
-        v.table_rows = table_rows;
         v.element.replace(height) != Some(height)
     }
 
@@ -700,28 +725,20 @@ impl View {
         i
     }
 
-    /// The cell of a drawn table under a point, as a place in the source.
-    fn cell_at(&self, document: &Document, head: usize, at: Point) -> Pos {
-        let y = at.y - self.top(head);
-        let rows = &self.lines[head].table_rows;
-        let row = rows.partition_point(|t| *t <= y).max(1) - 1;
-        let block = document.lines()[head].block();
-        // The row of dashes is not drawn.
-        let line = head + if row > 0 { row + 1 } else { 0 };
-        let line = line.min(block.end - 1);
-        let cells = markdown_text::cells(document.lines()[line].text());
-        let columns = markdown_text::cells(document.lines()[head].text()).len();
-        let column = (at.x / self.width * columns as f32).max(0.0) as usize;
-        let end = document.lines()[line].text().len();
-        Pos::new(line, cells.get(column).map_or(end, |c| c.start))
-    }
-
-    /// The place in the text exactly under a point: `None` beside the text and on a drawn table or element.
+    /// The place in the text exactly under a point: `None` beside the text and on an element.
     pub fn text_under(&self, document: &Document, at: Point) -> Option<Pos> {
         let i = self.line_at(at.y);
-        let s = self.shaped(i)?;
-        let y = at.y - self.text_top(document, i);
-        if at.y >= self.bottom(i) || !s.covers(at.x, y) {
+        let (place, s) = match self.cell_near(document, i, at.x) {
+            Some(cell) => cell,
+            None => {
+                let top = Vector::new(0.0, self.text_top(document, i));
+                (top, self.shaped(i)?)
+            }
+        };
+        let bottom = self.bottom(i);
+        let (is_below, at) = (at.y >= bottom, at - place);
+        let y = at.y;
+        if y < 0.0 || is_below || !s.covers(at.x, y) {
             return None;
         }
         let (hit, before) = s.hit(s.row_at(y), at.x);
@@ -735,11 +752,17 @@ impl Shape for View {
     }
 
     fn x(&mut self, line: &Line, shown: &Shown, row: usize, at: usize) -> f32 {
-        self.shape(line, shown).x(row, at)
+        let s = self.shape(line, shown);
+        self.left(&s) + s.x(row, at)
     }
 
     fn hit(&mut self, line: &Line, shown: &Shown, row: usize, x: f32) -> (usize, bool) {
-        self.shape(line, shown).hit(row, x)
+        let s = self.shape(line, shown);
+        s.hit(row, x - self.left(&s))
+    }
+
+    fn column(&mut self, columns: usize, x: f32) -> usize {
+        self.column_under(columns, x)
     }
 
     fn right_to_left(&mut self, line: &Line, shown: &Shown) -> bool {
@@ -771,13 +794,23 @@ impl Shape for View {
             let col = if behind { line.text().len() } else { 0 };
             return (Pos::new(i, col), false);
         }
-        match line.kind() {
-            LineKind::TableHead if !open => return (self.cell_at(document, i, at), false),
-            LineKind::Embed { .. } if !open => return (Pos::new(i, 0), false),
-            _ => {}
+        if matches!(line.kind(), LineKind::Embed { .. }) && !open {
+            return (Pos::new(i, 0), false);
         }
-        let shaped = self.shape(line, &document.shown(i));
-        let row = shaped.row_at(at.y - self.text_top(document, i));
+        let (shaped, corner) = if document.draws_cells(i) {
+            // The rows of cells may not have been shaped since the last change.
+            self.shape_cells(document, i);
+            let Some((corner, _)) = self.cell_near(document, i, at.x) else {
+                return (Pos::new(i, 0), false);
+            };
+            let column = self.column_under(document.columns(i), at.x);
+            (self.lines[i].cells[column].clone(), corner)
+        } else {
+            let corner = Vector::new(0.0, self.text_top(document, i));
+            (self.shape(line, &document.shown(i)), corner)
+        };
+        let at = at - corner;
+        let row = shaped.row_at(at.y);
         let (hit, before) = shaped.hit(row, at.x);
         // Beside the text a click means the end of the line and not that of a link there.
         let beyond = hit == shaped.shown.text.len() && at.x > shaped.x(row, hit) + 1.0;

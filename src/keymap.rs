@@ -57,6 +57,9 @@ pub enum ListKey {
     PageDown,
     Open,
     Delete,
+    /// The selected note one place up or down, in My order.
+    MoveUp,
+    MoveDown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +114,7 @@ pub struct Shortcut {
 const NONE: &[Modifier] = &[];
 const SHIFT: &[Modifier] = &[Modifier::Shift];
 const CTRL: &[Modifier] = &[Modifier::Ctrl];
+const ALT: &[Modifier] = &[Modifier::Alt];
 const CTRL_SHIFT: &[Modifier] = &[Modifier::Ctrl, Modifier::Shift];
 const CTRL_ALT: &[Modifier] = &[Modifier::Ctrl, Modifier::Alt];
 
@@ -269,6 +273,20 @@ pub fn shortcuts() -> Vec<Shortcut> {
             fl!("delete-note"),
             List(ListKey::Delete),
             named(NONE, Named::Delete),
+        ),
+        many(
+            G::List,
+            fl!("key-move-up"),
+            List(ListKey::MoveUp),
+            vec![named(ALT, Named::ArrowUp), named(CTRL, Named::ArrowUp)],
+            2,
+        ),
+        many(
+            G::List,
+            fl!("key-move-down"),
+            List(ListKey::MoveDown),
+            vec![named(ALT, Named::ArrowDown), named(CTRL, Named::ArrowDown)],
+            2,
         ),
         one(
             G::Linking,
@@ -433,7 +451,7 @@ fn action_of(
 fn held(mods: Modifiers, want: &[Modifier]) -> bool {
     mods.control() == want.contains(&Modifier::Ctrl)
         && mods.shift() == want.contains(&Modifier::Shift)
-        && !mods.alt()
+        && mods.alt() == want.contains(&Modifier::Alt)
         && !mods.logo()
 }
 

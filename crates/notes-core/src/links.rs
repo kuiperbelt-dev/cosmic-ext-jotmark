@@ -84,7 +84,7 @@ fn link_around(line: &str, at: usize, counts: &impl Fn(&Piece) -> bool) -> Optio
     find(line, &pieces, at, counts)
 }
 
-/// Where Enter ends a line that is not one of code, with the caret at byte `at`. A picture and a link that is
+/// Where Enter ends a line that is not one of code, with the caret at byte `at`. A picture, a card and a link that is
 /// on show as text are not parted: the line ends behind them. `as_text` says so of a link by the byte of its `[`.
 pub fn place_for_enter(line: &str, at: usize, as_text: impl Fn(usize) -> bool) -> usize {
     let start = line.len() - line.trim_start().len();

@@ -217,6 +217,19 @@ pub enum Align {
 
 /// The cells of a table line, as trimmed byte ranges. A `|` after a backslash belongs to its cell.
 pub fn cells(line: &str) -> Vec<Range<usize>> {
+    let all = between_bars(line).into_iter();
+    all.map(|c| trimmed(line, &c)).collect()
+}
+
+/// A range of a line without the spaces at its ends. Where there is nothing else it is empty and at the end.
+pub(crate) fn trimmed(line: &str, r: &Range<usize>) -> Range<usize> {
+    let text = &line[r.clone()];
+    let start = r.end - text.trim_start().len();
+    start..start + text.trim().len()
+}
+
+/// The cells of a table line from bar to bar, with the spaces beside their text.
+pub(crate) fn between_bars(line: &str) -> Vec<Range<usize>> {
     let bytes = line.as_bytes();
     let bar = |i: usize| bytes[i] == b'|' && (i == 0 || bytes[i - 1] != b'\\');
     let mut from = line.len() - line.trim_start().len();
@@ -230,10 +243,7 @@ pub fn cells(line: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut start = from;
     for i in (from..to).filter(|i| bar(*i)).chain([to]) {
-        let cell = &line[start..i];
-        let lead = cell.len() - cell.trim_start().len();
-        let begin = start + lead;
-        out.push(begin..begin + cell.trim().len());
+        out.push(start..i);
         start = i + 1;
     }
     out

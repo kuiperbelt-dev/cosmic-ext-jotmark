@@ -94,7 +94,7 @@ fn action(dice: &mut Dice) -> Action {
         9 | 10 => Action::Edit(Edit::Enter),
         11..=13 => Action::Edit(Edit::Backspace),
         14 => Action::Edit(Edit::Delete),
-        15 | 16 => Action::Format(dice.pick(&Command::ALL)),
+        15 | 16 => Action::Format(dice.pick(Command::TEXT)),
         17 => {
             let new = [dice.pick(WORDS_IN_NOTES), dice.pick(WORDS_IN_NOTES)];
             let new = new.join(dice.pick(&["", "\n", "\n- "]));
@@ -148,6 +148,10 @@ fn fault(was: &Document, now: &Document, edit: &Action) -> Option<&'static str> 
     }
     let mut r = lines_of(was, edit);
     if matches!(edit, Action::Format(Command::Indent | Command::Outdent)) {
+        if was.is_drawn_table(was.caret().line) {
+            // Behind the last cell there is a new row.
+            return None;
+        }
         // The items within an item go with it.
         let is_within = |l: usize| l < was.lines().len() && was.lines()[l].text().starts_with(' ');
         while is_within(r.end) {

@@ -8,6 +8,8 @@ use notes_core::{Group, Note, group_of};
 pub enum Heading {
     Pinned,
     Group(Group),
+    /// Where the pinned notes end, in the person's own order: a line without words.
+    Rest,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +34,19 @@ pub fn rows(notes: &[&Note], now: DateTime<Local>) -> Vec<Row> {
             last = Some(h);
         }
         out.push(Row::Note(n.rel.clone()));
+    }
+    out
+}
+
+/// Rows for notes in the person's own order, pinned ones first: no headings by date.
+pub fn own_rows(notes: &[&Note]) -> Vec<Row> {
+    let pinned = notes.iter().take_while(|n| n.pinned).count();
+    let mut out: Vec<Row> = notes.iter().map(|n| Row::Note(n.rel.clone())).collect();
+    if pinned > 0 {
+        if pinned < out.len() {
+            out.insert(pinned, Row::Heading(Heading::Rest));
+        }
+        out.insert(0, Row::Heading(Heading::Pinned));
     }
     out
 }

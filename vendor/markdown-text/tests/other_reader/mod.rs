@@ -1,7 +1,7 @@
 //! What another reader of Markdown, pulldown-cmark, sees in a text, and what the formatted view shows of it, in the
 //! same terms: letters with formats, and what begins an item or is a rule. For the blocks and formats that both know.
 
-use markdown_text::{Document, LineKind, Piece, PieceKind};
+use markdown_text::{Document, LineKind, Piece, PieceKind, cells, pieces};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 pub const BOLD: u16 = 1;
@@ -121,7 +121,13 @@ pub fn ours(d: &Document) -> Seen {
                 continue;
             }
             LineKind::TableHead | LineKind::TableRow => {
-                heading = TABLE;
+                for c in cells(text) {
+                    let own = text[c].replace("\\|", "|");
+                    let all = 0..own.len();
+                    let found = pieces(&own, all.clone(), d.syntax());
+                    walk(&own, all, &found, TABLE, &mut out);
+                }
+                continue;
             }
             LineKind::Embed { .. } => {
                 let words = text.trim_start_matches("![");

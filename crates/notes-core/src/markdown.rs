@@ -68,7 +68,7 @@ impl Page {
         })
     }
 
-    /// The first line when it is plain text: no list item, check box, quote, table, picture or rule.
+    /// The first line when it is plain text: no list item, check box, quote, table, picture, card or rule.
     pub fn first_line(&self) -> Option<String> {
         let l = self.0.lines().first()?;
         let own = l.kind() == LineKind::Text
@@ -78,10 +78,27 @@ impl Page {
         (!text.is_empty()).then_some(text)
     }
 
-    /// The first line of plain text, for a file's name: signs alone may be the start of a list or a heading.
+    /// The first line of plain text, for a file's name: signs alone may be the start of a list or a heading, and a web
+    /// address alone is no name.
     pub fn first_words(&self) -> Option<String> {
+        let is_address = |t: &str| t.contains("://") && !t.contains(char::is_whitespace);
         self.first_line()
-            .filter(|t| t.chars().any(char::is_alphanumeric))
+            .filter(|t| t.chars().any(char::is_alphanumeric) && !is_address(t))
+    }
+
+    /// What a note with pictures and without a name is called: its first text, else `picture`, the words for one
+    /// picture and for several. `None` without a picture.
+    pub fn named_by_pictures(&self, picture: &[String; 2]) -> Option<String> {
+        let is_picture = |l: &&Line| {
+            l.kind() == LineKind::Text
+                && matches!(blocks::drawn_line(l.text(), 0), Some(Block::Image { .. }))
+        };
+        let several = match self.0.lines().iter().filter(is_picture).count() {
+            0 => return None,
+            n => n > 1,
+        };
+        let words = Some(self.preview("")).filter(|t| !t.is_empty());
+        Some(words.unwrap_or_else(|| picture[usize::from(several)].clone()))
     }
 
     /// What the list calls the note: with `first_line` its first line of plain text, else its `# ` heading, else
@@ -94,7 +111,8 @@ impl Page {
             .unwrap_or_else(|| stem.to_string())
     }
 
-    /// The first line of text after the title, for the note list. `title` is the displayed title.
+    /// The first line of text after the title, for the note list. `title` is the displayed title. The file name of a
+    /// picture is no text.
     pub fn preview(&self, title: &str) -> String {
         let mut skipped_title = false;
         for l in self.0.lines() {
@@ -102,7 +120,11 @@ impl Page {
                 continue;
             }
             let text = plain_line(l);
-            if text.is_empty() {
+            let is_file = || {
+                let drawn = blocks::drawn_line(l.text(), 0);
+                blocks::is_image_name(&text) && matches!(drawn, Some(Block::Image { .. }))
+            };
+            if text.is_empty() || is_file() {
                 continue;
             }
             if !skipped_title && text == title {
@@ -264,7 +286,7 @@ fn plain_line(l: &Line) -> String {
         }
         LineKind::Fence | LineKind::Rule | LineKind::TableRule => String::new(),
         LineKind::Text => match blocks::drawn_line(line, 0) {
-            Some(Block::Image { alt: words, .. }) => words,
+            Some(Block::Image { alt: words, .. } | Block::Scrap { title: words, .. }) => words,
             _ => reading::plain(line, 0..line.len()),
         },
         LineKind::Quote => {

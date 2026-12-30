@@ -16,6 +16,7 @@ use cosmic::iced::widget::text_editor::{Action, Content};
 use cosmic::widget::menu::{self, KeyBind};
 use cosmic::widget::toaster::{ToastId, Toasts};
 use cosmic::{Application, ApplicationExt, Element, widget};
+use cosmic_ext_log::{debug, info, warning};
 use cosmic_ext_parts::drawer;
 use cosmic_ext_parts::menus::Menus;
 use cosmic_ext_parts::search;
@@ -38,6 +39,8 @@ mod arriving_tests;
 mod blank_tests;
 #[cfg(test)]
 mod bytes_tests;
+mod card_layout;
+mod color_ops;
 mod desk;
 #[cfg(test)]
 mod dialog_tests;
@@ -60,17 +63,22 @@ mod ops;
 mod page;
 #[cfg(test)]
 mod page_tests;
+mod paste_card;
 #[cfg(test)]
 mod paste_tests;
 mod quick_key;
 #[cfg(test)]
 mod random_tests;
 mod rename_tags;
+pub(crate) mod scrap;
+#[cfg(test)]
+mod scrap_tests;
 #[cfg(test)]
 mod selection_tests;
 mod sign_in;
 #[cfg(test)]
 mod sign_in_tests;
+mod sort_ops;
 mod sync_ops;
 #[cfg(test)]
 mod sync_tests;
@@ -82,17 +90,20 @@ mod undo_tests;
 pub(crate) mod unsaved;
 #[cfg(test)]
 mod unsaved_tests;
+pub use card_layout::CardPictures;
 use desk::{Desk, Open};
 pub(crate) use dialogs::DIALOG_FOCUS;
 pub(crate) use dialogs::starts_on;
 use dialogs::{Keyboard, closes_something, focus_dialog, leaves_the_keyboard};
 pub use extras::Extras;
 pub use folders::{FolderEdit, FolderMsg, MenuTarget, MoveWhat, Moving, NoteDrag};
-pub use images::{ClipImage, clean, paths_of_uri_list};
+pub use images::{ClipImage, paths_of_uri_list};
 pub use keep_import::{ImportMsg, ImportState, Previews};
 pub use last::Gone;
 use ops::choose_vault;
 pub use page::{LinkForm, PageMsg};
+pub use paste_card::{Added, Offer};
+pub use scrap::{Clip, Ran, ScrapMsg};
 pub use sign_in::SignIn;
 pub use sync_ops::{Stop, SyncMsg, SyncUi};
 
@@ -167,6 +178,7 @@ pub enum MenuAction {
     Paste,
     InsertImage,
     Checklist,
+    Color,
     Tags,
     Settings,
     Shortcuts,
@@ -183,6 +195,12 @@ pub enum MenuAction {
     Copy,
     CopyMarkdown,
     SelectAll,
+    /// A card of what is on the clipboard, made by an app that accepts it.
+    PasteCard,
+    ListView,
+    CardsView,
+    NewestFirst,
+    MyOrder,
 }
 
 /// What the context drawer shows.
@@ -241,6 +259,12 @@ pub enum Message {
         /// A widget already used the key.
         captured: bool,
     },
+    /// Copy the selected Markdown text, or cut it.
+    CopyText {
+        cut: bool,
+    },
+    /// Text typed that no widget took.
+    Typed(String),
     /// Flip the checkbox on this line of the note.
     ToggleItem(usize),
     /// Show the source with the caret on this line.
@@ -286,6 +310,7 @@ pub enum Message {
     RenameSubmit,
     RenameCancel,
     UndoRename(u64),
+    Color(crate::colors::ColorMsg),
     ToggleTags,
     TagInput(String),
     TagAdd,
@@ -296,6 +321,9 @@ pub enum Message {
     ImagePicked(String, Option<PathBuf>),
     /// The clipboard's image (bytes and file extension), or `None` when it holds no image.
     Pasted((Vec<u8>, String)),
+    /// The clipboard's card: another app's thing.
+    PastedCard(Vec<u8>),
+    Scrap(ScrapMsg),
     PastedText(Option<String>),
     /// The clipboard's owner stopped handing over what was to be pasted.
     PasteSlow,
@@ -331,6 +359,24 @@ pub enum Message {
     Page(PageMsg),
     /// The switch for the new editor.
     NewEditor(bool),
+    /// Cards, or the list.
+    Layout(bool),
+    /// My order with `true`, or newest first.
+    Order(bool),
+    /// A dragged note was let go among the notes.
+    SortDrop(Option<NoteDrag>),
+    /// The drag is over, wherever it ended.
+    SortEnd,
+    /// A dragged note came to or left an edge of the page: -1 the upper, 1 the lower, 0 neither.
+    SortEdge(i8),
+    /// Time to scroll on under a note held at an edge.
+    SortScroll,
+    /// Beside the large card, or its close button.
+    CloseCard,
+    /// The notes whose cards are built.
+    CardsShown(Vec<String>),
+    /// A small picture: the folder it is of, its key, and the picture.
+    CardPicture(u64, u64, Option<cosmic::widget::image::Handle>),
 }
 
 /// Which pane a narrow window shows.
@@ -378,6 +424,8 @@ pub struct App {
     pub(crate) now: DateTime<Local>,
     /// Times of day are shown on a 24-hour clock.
     pub(crate) h24: bool,
+    /// The day a calendar's week begins with.
+    pub(crate) week_start: jiff1::civil::Weekday,
     desk: Desk,
     pub(crate) sidebar_open: bool,
     save_gen: u64,
@@ -391,6 +439,11 @@ pub struct App {
 }
 
 /// Watches `root` and forwards the changed paths to `tx` from a thread that ends when the watcher is dropped.
+/// What a note is called that has only a picture, or only several.
+fn picture_titles() -> [String; 2] {
+    [crate::fl!("title-picture"), crate::fl!("title-pictures")]
+}
+
 fn start_watcher(root: &std::path::Path, tx: &UnboundedSender<PathBuf>) -> Option<Watcher> {
     match Watcher::start(root) {
         Ok((w, rx)) => {
@@ -405,7 +458,7 @@ fn start_watcher(root: &std::path::Path, tx: &UnboundedSender<PathBuf>) -> Optio
             Some(w)
         }
         Err(_) => {
-            log("the notes folder cannot be watched");
+            warning!("watch-failed", "the notes folder cannot be watched");
             None
         }
     }
@@ -491,10 +544,6 @@ fn without_a_folder(message: &Message) -> bool {
     )
 }
 
-pub fn log(line: &str) {
-    say!("{} {line}", crate::clock());
-}
-
 impl Application for App {
     type Executor = cosmic::executor::Default;
     type Flags = Cli;
@@ -524,18 +573,19 @@ impl Application for App {
         let (mut vault, missing) = match Vault::open_existing(&root) {
             Ok(v) => (v, false),
             Err(_) => {
-                log("the notes folder is missing");
+                warning!("notes-folder-missing", "the notes folder is missing");
                 (Vault::absent(&root), true)
             }
         };
         vault.set_merger(sync_ops::merge_texts);
         vault.set_first_line_titles(config.new_editor);
+        vault.set_picture_titles(picture_titles());
         // A quick note in an empty folder would make the folder look like the one held text waits for.
         let holds = vault.is_empty() && unsaved::has_kept(vault.root());
         if !missing && !holds && crate::quick::recover(vault.root()) {
             vault.rescan();
         }
-        log(&format!("vault opened, {} notes", vault.len()));
+        debug!("notes", "vault opened, {} notes", vault.len());
         let (fs_tx, fs_rx) = unbounded_channel();
         *FS_EVENTS.lock().expect("events lock") = Some(fs_rx);
         let watcher = (!missing)
@@ -567,6 +617,7 @@ impl Application for App {
             hits: Vec::new(),
             now: Local::now(),
             h24: crate::clock::from_env(),
+            week_start: crate::clock::week_start_from_env(),
             desk: Desk::default(),
             sidebar_open: true,
             save_gen: 0,
@@ -587,12 +638,13 @@ impl Application for App {
         {
             app.open_note(&first);
         }
+        let pictures = app.want_things();
         let sync = if missing {
             Task::none()
         } else {
             app.sync_init()
         };
-        let mut task = Task::batch([menu_actions, sync]);
+        let mut task = Task::batch([menu_actions, sync, pictures, paste_card::scan_apps()]);
         if let Some(id) = app.core.main_window_id() {
             let title = app.set_window_title(crate::DISPLAY_NAME.to_string(), id);
             task = Task::batch([task, title]);
@@ -640,6 +692,11 @@ impl Application for App {
         } else {
             Subscription::none()
         };
+        let scroll = if self.x.sort_edge != 0 {
+            cosmic::iced::time::every(Duration::from_millis(16)).map(|_| Message::SortScroll)
+        } else {
+            Subscription::none()
+        };
         let close = event::listen_with(|e, _, _| {
             matches!(
                 e,
@@ -648,10 +705,12 @@ impl Application for App {
             .then_some(Message::CloseAsked)
         });
         Subscription::batch([
+            self.thing_watches(),
             self.export_looks(),
             timer,
             retry,
             look,
+            scroll,
             close,
             terminated().map(|()| Message::Closed),
             event::listen_with(|e, status, _| match e {
@@ -673,6 +732,7 @@ impl Application for App {
                 IcedEvent::Window(cosmic::iced::window::Event::Focused) => Some(Message::Focused),
                 _ => None,
             }),
+            event::listen_with(|e, status, _| scrap::typed(&e, status).map(Message::Typed)),
             Subscription::run_with(1u8, |_| {
                 let rx = FS_EVENTS
                     .lock()
@@ -707,6 +767,8 @@ impl Application for App {
         if leaves || (closes && !self.something_is_open()) {
             task = Task::batch([task, self.give_back()]);
         }
+        // Any message can change which note is open or what it says.
+        task = Task::batch([task, self.want_things()]);
         self.desk.see_text();
         // While names are offered, what is typed belongs to the name.
         let naming = self.popup.is_some();
@@ -723,6 +785,7 @@ impl Application for App {
         crate::panels::unsaved_dialog(self)
             .or_else(|| crate::page_view::link_dialog(self))
             .or_else(|| crate::panels::rename_dialog(self))
+            .or_else(|| crate::colors::dialog(self))
             .or_else(|| crate::panels::purge_dialog(self))
             .or_else(|| crate::sync_view::sign_in_dialog(self))
             .or_else(|| crate::sync_view::ask_dialog(self))
@@ -745,6 +808,9 @@ impl App {
         if self.missing && !without_a_folder(&message) {
             return Task::none();
         }
+        if self.for_hidden_text(&message) {
+            return Task::none();
+        }
         match message {
             Message::RetryFolder => return self.retry_folder(true),
             Message::LookForFolder => return self.retry_folder(false),
@@ -763,8 +829,13 @@ impl App {
                 self.x.menu = None;
                 if self.narrow {
                     self.sidebar_open = false;
-                    self.pane = Pane::List;
                 }
+                let off = if self.cards_view() {
+                    self.close_card()
+                } else {
+                    self.pane = Pane::List;
+                    Task::none()
+                };
                 self.keyboard = Keyboard::List;
                 self.save_now();
                 self.name_left();
@@ -772,8 +843,13 @@ impl App {
                 self.nav = n;
                 self.refresh_list();
                 self.select_first_if_none_visible();
+                return off;
             }
             Message::Search(q) => {
+                // The results are under the large card.
+                if self.card_open() {
+                    let _ = self.close_card();
+                }
                 self.keyboard = Keyboard::Search;
                 self.query = q;
                 self.refresh_list();
@@ -797,7 +873,7 @@ impl App {
                 self.x.menu = None;
                 self.select(&rel);
                 self.keyboard = Keyboard::List;
-                if self.narrow {
+                if self.paged() {
                     self.pane = Pane::Editor;
                 }
             }
@@ -822,7 +898,14 @@ impl App {
                 return cosmic::iced::clipboard::write(self.unsaved_text());
             }
             Message::QuitCancel => self.x.quit_ask = false,
-            Message::Edit(action) => return self.on_edit(action),
+            Message::Edit(action) => {
+                if let Some(o) = self.desk.get_mut() {
+                    o.text.settle();
+                }
+                return self.on_edit(action);
+            }
+            Message::CopyText { cut } => return self.copy_text(cut),
+            Message::Typed(text) => return self.type_on(&text),
             Message::EditorEnter => return self.on_enter(),
             Message::Page(m) => return self.on_page(m),
             Message::NewEditor(on) => return self.switch_editor(on),
@@ -882,13 +965,31 @@ impl App {
             Message::Resized(w) => self.on_resized(w),
             Message::Focused => {
                 self.h24 = crate::clock::from_env();
+                self.week_start = crate::clock::week_start_from_env();
+                self.x.cards.retry();
+                let apps = paste_card::scan_apps();
                 if self.missing {
-                    return self.retry_folder(false);
+                    return Task::batch([apps, self.retry_folder(false)]);
                 }
                 self.look_for_folder();
-                return self.retry_unsaved();
+                return Task::batch([apps, self.retry_unsaved()]);
             }
-            Message::Back => self.pane = Pane::List,
+            Message::Back | Message::CloseCard => {
+                if self.cards_view() {
+                    return self.close_card();
+                }
+                self.pane = Pane::List;
+            }
+            Message::Layout(cards) => return self.set_layout(cards),
+            Message::Order(mine) => return self.set_order(mine),
+            Message::SortDrop(note) => return self.sort_drop(note),
+            Message::SortEnd => self.drag_ended(),
+            Message::SortEdge(edge) => self.x.sort_edge = edge,
+            Message::SortScroll => return self.sort_scroll(),
+            Message::CardsShown(notes) => return self.cards_shown(notes),
+            Message::CardPicture(epoch, key, picture) => {
+                return self.card_picture(epoch, key, picture);
+            }
             Message::Indent { out } => return self.indent(out),
             Message::ToggleChecklist => return self.checklist_item(),
             Message::ToggleCheck => {
@@ -970,8 +1071,15 @@ impl App {
                 if let Some(a) = action {
                     return self.on_message(Message::Menu(a));
                 }
-                if !captured && modifiers.is_empty() {
-                    return self.on_list_key(&key);
+                // After a pasted card the keys belong to the text and not to the note list.
+                if !captured && self.writes_on() {
+                    return match scrap::caret_key(&key, modifiers) {
+                        Some(action) => self.go_on(action),
+                        None => Task::none(),
+                    };
+                }
+                if !captured {
+                    return self.on_list_key(&key, modifiers);
                 }
             }
             Message::Menu(a) => match a {
@@ -990,6 +1098,7 @@ impl App {
                 MenuAction::InsertLink => return self.insert_link(),
                 MenuAction::Rename => return self.rename_open(),
                 MenuAction::Paste => return self.paste(),
+                MenuAction::PasteCard => return self.paste_as_card(),
                 MenuAction::InsertImage => return self.pick_image(),
                 MenuAction::Settings => {
                     self.refresh_quick_key();
@@ -1002,6 +1111,10 @@ impl App {
                 }
                 MenuAction::Tags if self.desk.get().is_some() => return self.toggle_tags(),
                 MenuAction::Tags => {}
+                MenuAction::Color if self.desk.get().is_some() => {
+                    return self.on_color(crate::colors::ColorMsg::Strip);
+                }
+                MenuAction::Color => {}
                 MenuAction::Pin => return self.on_message(Message::Pin),
                 // The next note comes up, and no key that was meant for this one goes into it.
                 MenuAction::DeleteNote => {
@@ -1009,6 +1122,10 @@ impl App {
                     return Task::batch([off, self.delete_open()]);
                 }
                 MenuAction::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
+                MenuAction::ListView => return self.set_layout(false),
+                MenuAction::CardsView => return self.set_layout(true),
+                MenuAction::NewestFirst => return self.set_order(false),
+                MenuAction::MyOrder => return self.set_order(true),
                 MenuAction::Quit => return self.on_message(Message::CloseAsked),
                 MenuAction::Format(_)
                 | MenuAction::Cut
@@ -1054,6 +1171,7 @@ impl App {
             Message::RenameSubmit => return self.rename_submit(),
             Message::RenameCancel => self.x.rename_input = None,
             Message::UndoRename(n) => return self.undo_rename(n),
+            Message::Color(m) => return self.on_color(m),
             Message::ToggleTags => return self.toggle_tags(),
             Message::TagInput(t) => self.x.tag_input = t,
             Message::TagAdd => return self.tag_add(),
@@ -1063,8 +1181,10 @@ impl App {
             Message::ImagePicked(rel, p) => return self.image_picked(&rel, p),
             Message::Pasted(d) => return self.pasted(d),
             Message::PastedText(t) => return self.pasted_text(t),
+            Message::PastedCard(bytes) => return self.put_card(&bytes),
             Message::PasteSlow => return self.paste_too_slow(),
             Message::Arrived(id, what) => return self.arrived(id, *what),
+            Message::Scrap(m) => return self.on_thing(m),
             Message::Dropped(paths) => return self.dropped(paths),
             Message::TrashSelect(n) => {
                 self.x.trash_sel = Some(n);
@@ -1110,6 +1230,10 @@ impl App {
 
     /// The width of the editor pane of a wide window.
     pub(crate) fn editor_width(&self) -> f32 {
+        if self.card_open() {
+            let margin = 2.0 * f32::from(cosmic::theme::spacing().space_xl);
+            return (self.room() - margin).min(crate::note_cards::LARGE_W);
+        }
         let sidebar = if self.sidebar_shown() {
             view::SIDEBAR_W
         } else {
@@ -1125,6 +1249,9 @@ impl App {
 
     /// Ctrl+F. A narrow window opens its box over the list, which has to be drawn before it can take the keyboard.
     fn open_search(&mut self) -> Task<Message> {
+        if self.card_open() {
+            let _ = self.close_card();
+        }
         self.keyboard = Keyboard::Search;
         if matches!(self.search_form(), search::Form::Header(_)) {
             return self.focus_search();
@@ -1204,7 +1331,7 @@ impl App {
             return false;
         }
         self.x.folder_before = self.vault.folder_id().filter(|_| swapped);
-        log("the notes folder is missing");
+        warning!("notes-folder-missing", "the notes folder is missing");
         let root = self.vault.root().to_path_buf();
         self.x.text_kept = unsaved::has_kept(&root);
         self.x.notes_before = self
@@ -1240,6 +1367,7 @@ impl App {
             return Task::none();
         }
         if self.missing && self.open_folder_at(&root) {
+            info!("notes-folder-back", "The notes folder is back");
             return self.sync_init();
         }
         Task::none()
@@ -1315,9 +1443,26 @@ impl App {
         let copies: Vec<String> = self.conflict_copies().map(str::to_string).collect();
         if self.query.trim().is_empty() {
             self.hits.clear();
-            let mut notes = self.vault.list(&self.scope());
-            notes.retain(|n| !copies.contains(&n.rel));
-            self.rows = listing::rows(&notes, self.now);
+            let scope = self.scope();
+            let mine = self.sort_listed(&scope);
+            let mut notes = self.vault.list(&scope);
+            let notes: Vec<_> = match &mine {
+                Some(mine) => {
+                    let listed = |rel: &String| {
+                        let note = self.vault.note(rel)?;
+                        (!copies.contains(rel)).then_some(note)
+                    };
+                    mine.iter().filter_map(listed).collect()
+                }
+                None => {
+                    notes.retain(|n| !copies.contains(&n.rel));
+                    notes
+                }
+            };
+            self.rows = match &mine {
+                Some(_) => listing::own_rows(&notes),
+                None => listing::rows(&notes, self.now),
+            };
             if self.nav == Nav::All {
                 let gone: Vec<Row> = self
                     .desk
@@ -1339,6 +1484,8 @@ impl App {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         // The rows, what was found and the time are read when the list is refreshed.
         (self.vault.revision(), self.list_seq, self.h24).hash(&mut h);
+        self.x.cards.changes.hash(&mut h);
+        (self.config.cards, self.x.card_pictures.changes).hash(&mut h);
         (self.open_rel(), &self.nav, self.query.trim().is_empty()).hash(&mut h);
         for o in self.desk.unsaved() {
             o.rel.hash(&mut h);
@@ -1411,13 +1558,13 @@ impl App {
         if !self.desk.bring_back(rel) {
             match self.vault.read(rel) {
                 Ok(text) => {
-                    log(&format!("note opened, {} bytes", text.len()));
+                    debug!("notes", "note opened, {} bytes", text.len());
                     if !self.desk.wake(rel, &text) {
                         self.desk.put(Some(Open::new(rel, text, self.look())));
                     }
                 }
                 Err(_) => {
-                    log("a note could not be read");
+                    warning!("read-failed", "a note could not be read");
                     self.desk.put(None);
                     return;
                 }
@@ -1427,6 +1574,7 @@ impl App {
         if let Some(o) = self.desk.get_mut().filter(|o| o.text.one().is_some()) {
             o.text.show_markdown(self.markdown);
         }
+        self.x.cards.retry();
         self.load_images();
     }
 
@@ -1435,8 +1583,8 @@ impl App {
         if self.keyboard == Keyboard::Search {
             self.keyboard = Keyboard::List;
         }
+        self.pane = Pane::Editor;
         if self.narrow {
-            self.pane = Pane::Editor;
             self.sidebar_open = false;
             self.x.drawer = None;
         }
@@ -1487,6 +1635,7 @@ impl App {
         self.name_left();
         self.drop_blank_untitled();
         self.finish_removal(None);
+        self.save_cards();
     }
 
     /// A note that was made in this run and never written in goes without a trace when it is left. One that was emptied
@@ -1546,13 +1695,23 @@ impl App {
             self.look_for_folder();
             return Task::none();
         }
+        let order = self.vault.root().join(notes_core::order::FILE);
+        let reordered = self.config.my_order && paths.contains(&order);
+        let were = self.bodies_at(&paths);
         for p in &paths {
             changed.extend(self.vault.sync_path(p));
         }
-        if self.look_for_folder() || changed.is_empty() {
+        self.follow_moves(&were, &changed);
+        if self.look_for_folder() {
             return Task::none();
         }
-        log(&format!("{} notes changed outside", changed.len()));
+        if changed.is_empty() {
+            if reordered {
+                self.refresh_list();
+            }
+            return Task::none();
+        }
+        debug!("notes", "{} notes changed outside", changed.len());
         if let Some(o) = self.desk.get_mut()
             && changed.contains(&o.rel)
             && !o.dirty
@@ -1567,6 +1726,9 @@ impl App {
                 }
             } else {
                 self.desk.put(None);
+                if self.cards_view() {
+                    self.pane = Pane::List;
+                }
             }
         }
         self.load_images();

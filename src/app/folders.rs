@@ -1,6 +1,7 @@
 //! Making, renaming, moving and deleting folders, moving notes into them, the right-click menus that ask for
 //! it, and each action's Undo.
 
+use cosmic_ext_log::{debug, error, warning};
 use std::borrow::Cow;
 
 use cosmic::app::Task;
@@ -14,7 +15,7 @@ use notes_core::folders::{FolderError, folder_name, is_within, moved};
 use notes_core::{DeletedFolder, Rename, folder_of};
 
 use super::extras::Slow;
-use super::{App, Message, Nav, Pane, focus_dialog, log};
+use super::{App, Message, Nav, Pane, focus_dialog};
 use crate::fl;
 
 /// What a right click asked about.
@@ -190,10 +191,14 @@ impl App {
             }
             FolderMsg::CloseMenu => self.x.menu = None,
             FolderMsg::Pointer(at) => self.x.pointer = at,
-            FolderMsg::Dragged(rel) => self.begin(Slow::Drag, &rel),
+            FolderMsg::Dragged(rel) => {
+                self.begin(Slow::Drag, &rel);
+                self.drag_began(&rel);
+            }
             FolderMsg::DragOver(over) => self.x.drag_over = over,
             FolderMsg::Drop(into, note) => {
                 self.x.drag_over = None;
+                self.drag_ended();
                 if let Some(NoteDrag(rel)) = note {
                     let rel = self.end(Slow::Drag, &rel);
                     return self.move_to(MoveWhat::Note(rel), &into);
@@ -232,7 +237,7 @@ impl App {
             None => match self.vault.create_folder(&edit.parent, &edit.text) {
                 Ok(rel) => {
                     self.x.folder_edit = None;
-                    log("a folder was made");
+                    debug!("notes", "a folder was made");
                     self.query.clear();
                     self.nav = Nav::Folder(rel);
                     self.refresh_list();
@@ -268,7 +273,7 @@ impl App {
                 widget::text_input::focus(self.x.folder_id.clone())
             }
             None => {
-                log("a folder could not be changed");
+                error!("folder-failed", "a folder could not be changed");
                 self.x.folder_edit = None;
                 self.toast_failed(fl!("folder-failed"))
             }
@@ -342,7 +347,7 @@ impl App {
         match what {
             MoveWhat::Note(rel) => {
                 if self.vault.note(&rel).is_none() {
-                    log("a note to move is gone");
+                    warning!("move-failed", "a note to move is gone");
                     return self.toast_failed(fl!("move-failed"));
                 }
                 if folder_of(&rel) == into {
@@ -354,7 +359,7 @@ impl App {
                         self.after_move(done, false, said)
                     }
                     Err(_) => {
-                        log("moving a note failed");
+                        error!("move-failed", "moving a note failed");
                         self.toast_failed(fl!("move-failed"))
                     }
                 }
@@ -371,7 +376,7 @@ impl App {
                     Err(FolderError::Inside) => Task::none(),
                     Err(FolderError::Taken) => self.toast_failed(fl!("folder-taken")),
                     Err(_) => {
-                        log("moving a folder failed");
+                        error!("move-failed", "moving a folder failed");
                         self.toast_failed(fl!("move-failed"))
                     }
                 }
@@ -421,7 +426,7 @@ impl App {
             return Task::none();
         }
         let links = done.edits.len();
-        log(&format!("moved, {links} notes rewritten"));
+        debug!("notes", "moved, {links} notes rewritten");
         self.follow(&done, folder);
         self.x.undo_seq += 1;
         let n = self.x.undo_seq;
@@ -439,7 +444,7 @@ impl App {
         let (_, done, folder) = self.x.moves.remove(i);
         match self.vault.undo_rename(&done) {
             Ok(skipped) => {
-                log(&format!("move undone, {skipped} notes left as they were"));
+                debug!("notes", "move undone, {skipped} notes left as they were");
                 let back = Rename {
                     old: done.new.clone(),
                     new: done.old.clone(),
@@ -461,7 +466,7 @@ impl App {
                 self.schedule_sync()
             }
             Err(_) => {
-                log("undoing a move failed");
+                error!("move-failed", "undoing a move failed");
                 self.toast_failed(fl!("move-undo-failed"))
             }
         }
@@ -481,14 +486,14 @@ impl App {
         let gone: DeletedFolder = match self.vault.delete_folder(rel) {
             Ok(g) => g,
             Err(_) => {
-                log("deleting a folder failed");
+                error!("folder-failed", "deleting a folder failed");
                 // What did move stays in Recently deleted.
                 self.vault.rescan();
                 self.refresh_list();
                 return self.toast_failed(fl!("folder-failed"));
             }
         };
-        log(&format!("a folder with {} notes deleted", gone.notes.len()));
+        debug!("notes", "a folder with {} notes deleted", gone.notes.len());
         self.popup = None;
         if self.open_rel().is_some_and(|r| is_within(r, rel)) {
             self.desk.take();
@@ -520,7 +525,7 @@ impl App {
         self.save_now();
         match self.vault.undo_delete_folder(&gone) {
             Ok(()) => {
-                log("a deleted folder was put back");
+                debug!("notes", "a deleted folder was put back");
                 self.query.clear();
                 self.nav = Nav::Folder(gone.rel);
                 self.refresh_list();
@@ -528,7 +533,7 @@ impl App {
                 self.schedule_sync()
             }
             Err(_) => {
-                log("putting a deleted folder back failed");
+                error!("restore-failed", "putting a deleted folder back failed");
                 self.vault.rescan();
                 self.refresh_list();
                 self.toast_failed(fl!("folder-undo-failed"))

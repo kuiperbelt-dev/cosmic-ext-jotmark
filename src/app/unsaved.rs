@@ -1,6 +1,7 @@
 //! Saving, and what happens to text that cannot be saved: it stays in memory, is tried again, and is kept in the
 //! app's state folder for the next start.
 
+use cosmic_ext_log::{debug, error, info};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::desk::Open;
 use super::extras::{Begun, Slow};
 use super::folders::{MenuTarget, MoveWhat, Moving};
-use super::{App, Message, log, start_watcher};
+use super::{App, Message, start_watcher};
 use crate::fl;
 use crate::text::Look;
 
@@ -42,7 +43,7 @@ impl Why {
             _ => {
                 let said = e.to_string();
                 let end = said.find(" (os error").unwrap_or(said.len());
-                crate::app::log(&format!("not saved: {}", &said[..end]));
+                error!("save-failed", "not saved: {:?}", e.kind());
                 Why::Other(said[..end].to_string())
             }
         }
@@ -112,7 +113,7 @@ fn keep(o: &mut Open, root: &Path) -> bool {
             true
         }
         Err(_) => {
-            log("the unsaved text could not be kept");
+            error!("draft-failed", "the unsaved text could not be kept");
             let _ = std::fs::remove_file(path.with_extension("tmp"));
             false
         }
@@ -214,7 +215,7 @@ fn write(vault: &mut Vault, o: &mut Open, left: bool) -> Option<Written> {
         Ok(outcome) => outcome,
         Err(e) => {
             if o.refused.is_none() {
-                log("saving failed");
+                error!("save-failed", "saving failed");
             }
             o.refused = Some(Why::of(&e));
             keep(o, vault.root());
@@ -237,12 +238,18 @@ fn write(vault: &mut Vault, o: &mut Open, left: bool) -> Option<Written> {
     match outcome {
         SaveOutcome::Saved => {}
         SaveOutcome::Merged(merged) => {
-            log("a note changed outside while it was open; both changes were merged");
+            debug!(
+                "notes",
+                "a note changed outside while it was open; both changes were merged"
+            );
             o.take_over(merged);
             written.merged = true;
         }
         SaveOutcome::SavedWithConflictCopy(copy) => {
-            log("a note changed in another program while it was open; the other version was kept");
+            info!(
+                "conflict-copy",
+                "a note changed in another program while it was open; the other version was kept"
+            );
             written.copy = Some(copy.rsplit('/').next().unwrap_or(&copy).to_string());
         }
     }

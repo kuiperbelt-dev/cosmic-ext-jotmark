@@ -217,7 +217,8 @@ impl Desk {
         let Some(i) = self.waiting.iter().position(|o| o.rel == rel) else {
             return false;
         };
-        let o = self.waiting.remove(i);
+        let mut o = self.waiting.remove(i);
+        o.text.settle();
         self.put(Some(o));
         true
     }

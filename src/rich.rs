@@ -8,12 +8,12 @@ use cosmic::widget::{self, column, container, divider, row, text};
 use cosmic::{Element, theme};
 use std::collections::HashMap;
 
-use cosmic::iced::ContentFit;
 use cosmic::widget::image::Handle;
 use notes_core::Inline;
-use notes_core::blocks::{Align, Block, blocks, inline};
+use notes_core::blocks::{Align, Block, blocks, inline, scrap_line};
 
 use crate::app::Message;
+use crate::sizable::Sizable;
 
 /// What a click on a link in the rich view opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,6 +106,26 @@ fn rich<'a>(
         .on_link_click(Message::Link)
 }
 
+/// A check box looks small; what takes its click is this high, and a box without words this wide.
+pub(crate) const CHECK_HIT: f32 = 24.0;
+
+/// `check` with room around it that takes a click too. `press` is what its own click sends.
+pub(crate) fn check_area<'a>(
+    check: impl Into<Element<'a, Message>>,
+    width: Length,
+    press: Option<Message>,
+) -> Element<'a, Message> {
+    let area = container(check)
+        .center_x(width)
+        .center_y(Length::Fixed(CHECK_HIT));
+    let area = widget::mouse_area(area);
+    match press {
+        Some(press) => area.on_press(press),
+        None => area,
+    }
+    .into()
+}
+
 /// A block you can click to edit its source line.
 pub(crate) fn editable<'a>(
     e: impl Into<Element<'a, Message>>,
@@ -183,26 +203,40 @@ fn kind_gap(prev: Option<&Block>, cur: &Block) -> f32 {
     }
 }
 
-/// A picture of a note, or the name of one that is not there.
+/// A picture of a note, or the name of one that is not there. With `on_size` it can be dragged to another width.
 pub(crate) fn picture<'a>(
     image: Option<&Handle>,
     alt: &str,
     width: Option<u32>,
+    on_size: Option<impl Fn(Option<u32>) -> Message + 'a>,
 ) -> Element<'a, Message> {
-    match image {
-        Some(h) => widget::image(h.clone())
-            .content_fit(ContentFit::ScaleDown)
-            .width(width.map_or(Length::Fill, |w| Length::Fixed(w as f32)))
-            .into(),
-        None => text::caption(crate::fl!("image-missing", name = alt))
+    match (image, on_size) {
+        (Some(h), Some(f)) => Sizable::new(h, width).on_size(f).into(),
+        (Some(h), None) => Sizable::new(h, width).into(),
+        (None, _) => text::caption(crate::fl!("image-missing", name = alt))
             .class(theme::Text::Custom(crate::view::muted))
             .into(),
     }
 }
 
+/// What the cards of a note are drawn from.
+#[derive(Clone, Copy)]
+pub struct Things<'a> {
+    pub cards: &'a crate::cards::Cards,
+    pub h24: bool,
+    /// The controls work. Off for a deleted note.
+    pub live: bool,
+    /// The day a calendar's week begins with.
+    pub week_start: jiff1::civil::Weekday,
+}
+
 /// Draws the body. `body` is the note text without frontmatter; `images` holds the decoded pictures by the name
 /// the note uses for them.
-pub fn view<'a>(body: &str, images: &HashMap<String, Handle>) -> Element<'a, Message> {
+pub fn view<'a>(
+    body: &str,
+    images: &HashMap<String, Handle>,
+    things: Things<'a>,
+) -> Element<'a, Message> {
     let sp = theme::spacing();
     let mut col = column::with_capacity(32);
     let mut prev: Option<Block> = None;
@@ -277,7 +311,23 @@ pub fn view<'a>(body: &str, images: &HashMap<String, Handle>) -> Element<'a, Mes
                 target,
                 alt,
                 width,
-            } => editable(picture(images.get(target), alt, *width), *line),
+            } => {
+                let fixed = None::<fn(Option<u32>) -> Message>;
+                editable(picture(images.get(target), alt, *width, fixed), *line)
+            }
+            Block::Scrap { line, url, title } => match url.parse() {
+                Ok(link) => crate::card_view::view(&link, title, Some(*line), things),
+                // Not an address of a thing after all: the line reads as the link it is.
+                Err(_) => editable(
+                    rich(
+                        &scrap_line(title, url),
+                        BODY,
+                        cosmic::font::default(),
+                        false,
+                    ),
+                    *line,
+                ),
+            },
             Block::Item {
                 line,
                 depth,
@@ -286,12 +336,14 @@ pub fn view<'a>(body: &str, images: &HashMap<String, Handle>) -> Element<'a, Mes
                 text: t,
             } => {
                 let lead: Element<'a, Message> = match (check, number) {
-                    (Some(done), _) => widget::checkbox(*done)
-                        .on_toggle({
-                            let l = *line;
-                            move |_| Message::ToggleItem(l)
-                        })
-                        .into(),
+                    (Some(done), _) => {
+                        let l = *line;
+                        check_area(
+                            widget::checkbox(*done).on_toggle(move |_| Message::ToggleItem(l)),
+                            Length::Fixed(CHECK_HIT),
+                            Some(Message::ToggleItem(l)),
+                        )
+                    }
                     (None, Some(n)) => text::body(n.clone()).into(),
                     (None, None) => text::body("\u{2022}").into(),
                 };

@@ -430,7 +430,7 @@ impl Store {
         self.atomically(|s| {
             s.conn.execute_batch(
                 "DELETE FROM files; DELETE FROM journal; DELETE FROM conflicts; DELETE FROM listing;
-                 DELETE FROM meta WHERE key IN ('token', 'listing', 'full_at', 'pairing');",
+                 DELETE FROM meta WHERE key IN ('token', 'listing', 'full_at', 'pairing', 'order_text', 'order_etag');",
             )
         })
     }

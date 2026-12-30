@@ -57,6 +57,7 @@ fn report<'a>(
     }
     let counts = [
         (lines.pinned, fl!("import-pinned", count = s.pinned)),
+        (lines.colored, fl!("import-colored", count = s.colored)),
         (archived, fl!("import-archived", count = s.archived)),
         (
             archived_left,
@@ -65,7 +66,6 @@ fn report<'a>(
         (lines.files, fl!("import-files", count = s.files)),
         (lines.present, fl!("import-present", count = s.present)),
         (lines.trashed, fl!("import-trashed", count = s.trashed)),
-        (lines.colored, fl!("import-colored", count = s.colored)),
         (lines.shared, fl!("import-shared", count = s.shared)),
     ];
     for (n, line) in counts {

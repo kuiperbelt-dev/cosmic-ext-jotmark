@@ -378,6 +378,11 @@ impl Shaped {
         self.rows.iter().map(|r| r.height).sum()
     }
 
+    /// The width of its longest row.
+    pub fn text_width(&self) -> f32 {
+        self.rows.iter().map(|r| r.width).fold(0.0, f32::max)
+    }
+
     pub fn row_bytes(&self) -> Vec<Range<usize>> {
         self.rows.iter().map(|r| r.start..r.end).collect()
     }

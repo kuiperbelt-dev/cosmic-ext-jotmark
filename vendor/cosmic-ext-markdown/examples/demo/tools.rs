@@ -49,7 +49,17 @@ fn label(c: Command) -> &'static str {
         Command::Quote => "Quote",
         Command::Indent => "Indent",
         Command::Outdent => "Outdent",
+        Command::AddRow => "Add row below",
+        Command::AddColumn => "Add column to the right",
+        Command::DeleteRow => "Delete row",
+        Command::DeleteColumn => "Delete column",
+        Command::InsertTable => "Insert table",
     }
+}
+
+fn starts_group(c: Command) -> bool {
+    use Command::{AddRow, BulletList, Heading1, Indent};
+    matches!(c, Heading1 | BulletList | Indent | AddRow)
 }
 
 pub type Keys = HashMap<KeyBind, Do>;
@@ -125,11 +135,11 @@ pub fn menus<'a>(keys: &Keys, d: &Document) -> Element<'a, Message> {
     ];
     let mut format = Vec::new();
     for c in Command::ALL {
-        if matches!(c, Command::Heading1 | Command::BulletList | Command::Indent) {
+        if starts_group(c) {
             format.push(Item::Divider);
         }
         let item = Entry::new(label(c).to_string(), Do::Command(c)).enabled(formats.can(c));
-        let once = matches!(c, Command::Indent | Command::Outdent);
+        let once = !Command::TEXT[..12].contains(&c);
         format.push(Item::Entry(if once {
             item
         } else {

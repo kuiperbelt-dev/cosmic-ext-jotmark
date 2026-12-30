@@ -38,11 +38,27 @@ pub enum Command {
     Indent,
     /// One level less.
     Outdent,
+    /// A row below the caret's in a table.
+    AddRow,
+    /// A column to the right of the caret's.
+    AddColumn,
+    /// The caret's row. Without a row but the head the table goes.
+    DeleteRow,
+    /// The caret's column. The table goes with its last.
+    DeleteColumn,
+    /// A new table with two columns, a head and two rows.
+    InsertTable,
 }
 
 impl Command {
-    /// All of them, in the order of a menu.
-    pub const ALL: [Command; 14] = [
+    /// Those for words and lines, in the order of a menu.
+    pub const TEXT: &[Command] = Self::ALL.split_at(14).0;
+
+    /// Those for the rows and columns of a table.
+    pub const TABLE: &[Command] = Self::ALL.split_at(14).1;
+
+    /// All of them.
+    pub const ALL: [Command; 19] = [
         Command::Bold,
         Command::Italic,
         Command::Strikethrough,
@@ -57,6 +73,11 @@ impl Command {
         Command::Quote,
         Command::Indent,
         Command::Outdent,
+        Command::AddRow,
+        Command::AddColumn,
+        Command::DeleteRow,
+        Command::DeleteColumn,
+        Command::InsertTable,
     ];
 
     /// A name that stays the same, to look up the words for a menu entry or to keep a key for it.
@@ -76,6 +97,11 @@ impl Command {
             Command::Quote => "quote",
             Command::Indent => "indent",
             Command::Outdent => "outdent",
+            Command::AddRow => "add-row",
+            Command::AddColumn => "add-column",
+            Command::DeleteRow => "delete-row",
+            Command::DeleteColumn => "delete-column",
+            Command::InsertTable => "insert-table",
         }
     }
 
@@ -83,8 +109,16 @@ impl Command {
         Self::ALL.into_iter().find(|c| c.name() == name)
     }
 
-    fn bit(self) -> u16 {
-        1 << self as u16
+    fn bit(self) -> u32 {
+        1 << self as u32
+    }
+
+    pub(crate) fn is_for_table(self) -> bool {
+        Self::TABLE.contains(&self)
+    }
+
+    pub(crate) fn is_look(self) -> bool {
+        self.look().is_some()
     }
 
     /// The look that it puts on words.
@@ -117,8 +151,8 @@ impl Command {
 /// Which commands are on at the selection, for pressed buttons, and which can do anything there, for gray ones.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Formats {
-    on: u16,
-    can: u16,
+    on: u32,
+    can: u32,
 }
 
 impl Formats {
@@ -129,6 +163,20 @@ impl Formats {
 
     pub fn can(self, c: Command) -> bool {
         self.can & c.bit() != 0
+    }
+
+    /// Without the commands for lines.
+    pub(crate) fn only_looks(self) -> Self {
+        let looks = Command::Heading1.bit() - 1;
+        Formats {
+            on: self.on & looks,
+            can: self.can & looks,
+        }
+    }
+
+    pub(crate) fn and_can(mut self, c: Command, can: bool) -> Self {
+        self.can |= if can { c.bit() } else { 0 };
+        self
     }
 }
 
@@ -300,9 +348,14 @@ impl Document {
     /// What the commands would do at the selection. It looks at the selected lines only, and without a selection at the
     /// caret's, so it can be asked for every view.
     pub fn formats(&self) -> Formats {
+        let found = self.formats_in_cell();
+        self.formats_of_table(found.unwrap_or_else(|| self.formats_of_lines()))
+    }
+
+    fn formats_of_lines(&self) -> Formats {
         let (first, last) = self.chosen_lines();
         let lines = &self.lines()[first..=last];
-        let (mut on, mut can) = (u16::MAX, 0);
+        let (mut on, mut can) = (u32::MAX, 0);
         let (mut blank, mut filled) = (0, false);
         for l in lines {
             if l.kind() == LineKind::Code {
@@ -404,7 +457,11 @@ impl Document {
     }
 
     pub(crate) fn format(&mut self, command: Command) {
+        if self.format_cell(command) {
+            return;
+        }
         match command {
+            c if c.is_for_table() => self.change_table(c),
             Command::Link => self.toggle_link(),
             _ => match command.look() {
                 Some(look) => self.toggle_look(look),

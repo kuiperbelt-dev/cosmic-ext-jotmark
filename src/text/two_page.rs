@@ -7,6 +7,7 @@ use std::time::Instant;
 use cosmic::iced::widget::text_editor::{Action, Content, Cursor, Edit, Motion, Position};
 use notes_core::{links, markdown};
 
+use crate::cards;
 use crate::editing;
 use crate::history::{History, Kind};
 use crate::pending::Span;
@@ -15,6 +16,9 @@ pub struct TwoPage {
     pub content: Content,
     /// Showing the Markdown text instead of the rich view.
     pub source: bool,
+    /// A card was pasted while typing, so the note is drawn; the next key typed goes on at the caret. Stays set
+    /// until the editor has the keyboard again.
+    pub typing: bool,
     history: History,
 }
 
@@ -23,8 +27,14 @@ impl TwoPage {
         TwoPage {
             content: Content::with_text(body),
             source: source || body.trim().is_empty(),
+            typing: false,
             history: History::default(),
         }
+    }
+
+    /// Whether the caret is where the person writes. In the rich view it is not: what is added goes to the end.
+    pub fn at_caret(&self) -> bool {
+        self.source || self.typing
     }
 
     /// Notes the text as it is before an edit, as the start of a step of undo.
@@ -137,7 +147,7 @@ impl TwoPage {
     /// item is added at the end of the note.
     pub fn checklist(&mut self) {
         self.record(Kind::Other);
-        if !self.source {
+        if !self.at_caret() {
             self.content.perform(Action::Move(Motion::DocumentEnd));
             let line = self.content.cursor().position.line;
             if self.content.line(line).is_some_and(|l| !l.text.is_empty()) {
@@ -187,7 +197,7 @@ impl TwoPage {
     /// Puts each line on a line of its own at the caret, or at the end of the note in the rich view.
     pub fn add_lines(&mut self, lines: Vec<String>) {
         self.record(Kind::Other);
-        if !self.source {
+        if !self.at_caret() {
             self.content.perform(Action::Move(Motion::DocumentEnd));
         }
         let line = self.content.cursor().position.line;
@@ -203,5 +213,41 @@ impl TwoPage {
             self.put(l);
             self.content.perform(Action::Edit(Edit::Enter));
         }
+    }
+
+    pub fn on_empty_line(&self) -> bool {
+        !self.at_caret()
+            || (self.content.cursor().selection.is_none()
+                && self
+                    .line_text(self.content.cursor().position.line)
+                    .trim()
+                    .is_empty())
+    }
+
+    /// Puts the line of a card on a line of its own at the caret, or at the end of the note in the rich view.
+    /// Someone typing sees the card at once, not its link: the note is drawn until the next key, unless `markdown`
+    /// is the view they chose.
+    pub fn add_card(&mut self, line: &str, markdown: bool) {
+        self.record(Kind::Other);
+        if !self.at_caret() {
+            self.content.perform(Action::Move(Motion::DocumentEnd));
+        }
+        // What is selected goes first, so that the text around the caret is what stays.
+        if self.content.cursor().selection.is_some() {
+            self.content.perform(Action::Edit(Edit::Delete));
+        }
+        let at = self.content.cursor().position;
+        let text = self.line_text(at.line);
+        let (before, after) = text.split_at(at.column.min(text.len()));
+        let mut insert = cards::own_line(before, line, after);
+        if self.at_caret() && !markdown {
+            // The caret waits below the card.
+            if !insert.ends_with('\n') {
+                insert.push('\n');
+            }
+            self.source = false;
+            self.typing = true;
+        }
+        self.put(insert);
     }
 }

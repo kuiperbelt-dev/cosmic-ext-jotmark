@@ -163,6 +163,11 @@ impl History {
         self.last = last;
     }
 
+    /// Hands out all steps that can be undone, and forgets them.
+    pub fn take_steps(&mut self) -> Vec<Step> {
+        std::mem::take(self).undo
+    }
+
     /// Forgets the last step, which has left the text as it was.
     pub fn drop_last(&mut self) {
         self.undo.pop();

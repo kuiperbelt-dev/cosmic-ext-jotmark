@@ -1,18 +1,22 @@
 //! A note that is written where it is read, in the editor of `cosmic-ext-markdown`. The text holds the note's own
 //! bytes, line endings included.
 
+use std::sync::Arc;
+
 use cosmic_ext_markdown::text::{Item, LineKind, LinkMarks, Plain, Reveal};
 use cosmic_ext_markdown::{
     Action, Clip, Command, Content, Document, Edit, EditLink, Formats, Line, Pos, Syntax,
 };
 use notes_core::blocks::{self, Block};
 use notes_core::markdown::Checklist;
-use notes_core::{links, reading};
+use notes_core::{drawn_table, links, reading};
 
+use crate::cards;
 use crate::pending::{Span, offset, position};
 
-/// About how tall a picture is, until it was drawn once.
+/// About how tall a picture and a card are, until they were drawn once.
 const PICTURE: f32 = 240.0;
+const CARD: f32 = 40.0;
 
 /// What is read in a note: the same as in the list and the search, and the lines that Jotmark draws itself.
 const SYNTAX: Syntax = Syntax {
@@ -27,6 +31,10 @@ pub enum Drawn {
         alt: String,
         width: Option<u32>,
     },
+    Card {
+        link: scrap_core::Link,
+        title: String,
+    },
 }
 
 pub fn drawn(line: &str) -> Option<Drawn> {
@@ -34,6 +42,10 @@ pub fn drawn(line: &str) -> Option<Drawn> {
         Block::Image {
             target, alt, width, ..
         } => Some(Drawn::Picture { target, alt, width }),
+        Block::Scrap { url, title, .. } => {
+            let link = url.parse().ok()?;
+            Some(Drawn::Card { link, title })
+        }
         _ => None,
     }
 }
@@ -41,6 +53,7 @@ pub fn drawn(line: &str) -> Option<Drawn> {
 fn claim(line: &str) -> Option<f32> {
     Some(match drawn(line)? {
         Drawn::Picture { .. } => PICTURE,
+        Drawn::Card { .. } => CARD,
     })
 }
 
@@ -107,6 +120,12 @@ impl OnePage {
 
     /// Carries out what the editor sent. Returns whether it changed the text.
     pub fn perform(&mut self, action: Action) -> bool {
+        let action = match action {
+            Action::Edit(Edit::PasteFormatted(from)) if from.html.is_empty() => {
+                Action::Edit(self.with_tables(&from.plain))
+            }
+            other => other,
+        };
         match action {
             Action::Scroll(_) => {}
             Action::Undo | Action::Redo => self.placed = true,
@@ -121,6 +140,46 @@ impl OnePage {
         self.changes(|t| t.content.perform(action))
     }
 
+    /// The paste of plain text. Drawn tables in it become Markdown, but not in code or in a table.
+    fn with_tables(&self, plain: &str) -> Edit {
+        let document = self.content.document();
+        let caret = document.caret();
+        let (a, b) = document.selection().unwrap_or((caret, caret));
+        let is_text = |p: Pos| {
+            document.line(p.line).is_some_and(|l| {
+                matches!(
+                    l.kind(),
+                    LineKind::Text
+                        | LineKind::Heading(_)
+                        | LineKind::Item(_)
+                        | LineKind::Quote
+                        | LineKind::Embed { .. }
+                )
+            })
+        };
+        let made = (is_text(a) && is_text(b))
+            .then(|| drawn_table::to_markdown(plain))
+            .flatten();
+        let Some(mut made) = made else {
+            return Edit::Paste(Arc::new(plain.to_string()));
+        };
+        // A table needs lines of its own, with an empty one around it.
+        let text = |p: Pos| document.line(p.line).map_or("", Line::text);
+        if made.starts_with('|') {
+            let above = a.line.checked_sub(1).and_then(|l| document.line(l));
+            if !text(a)[..a.col].trim().is_empty() {
+                made.insert_str(0, "\n\n");
+            } else if above.is_some_and(|l| !l.text().trim().is_empty()) {
+                made.insert(0, '\n');
+            }
+        }
+        if made.trim_end().ends_with('|') {
+            made.truncate(made.trim_end().len());
+            made.push_str("\n\n");
+        }
+        Edit::Paste(Arc::new(made))
+    }
+
     /// Pastes into a note that no one has written in yet.
     fn paste_at_end(&mut self, edit: Edit) -> bool {
         self.changes(|t| {
@@ -130,7 +189,7 @@ impl OnePage {
         })
     }
 
-    /// Moves the caret out of a picture or a link that is on show as text, to where Enter may end the line. A
+    /// Moves the caret out of a picture, a card or a link that is on show as text, to where Enter may end the line. A
     /// link that is drawn is parted by the editor, into two that lead to the same place.
     fn leave_link(&mut self) {
         let document = self.content.document_mut();
@@ -274,6 +333,21 @@ impl OnePage {
         self.changes(|t| t.content.document_mut().toggle_check(line))
     }
 
+    /// Writes the width of the picture in the line with this id, or takes it out.
+    pub fn size_picture(&mut self, id: u64, width: Option<u32>) -> bool {
+        self.changes(|t| {
+            let document = t.content.document_mut();
+            let Some(at) = document.line_with_id(id) else {
+                return;
+            };
+            let old = document.line(at).map_or("", Line::text);
+            if let Some(new) = blocks::with_width(old, width) {
+                let end = Pos::new(at, old.len());
+                document.replace(Pos::new(at, 0), end, &new);
+            }
+        })
+    }
+
     /// Checks or unchecks the items that are selected, or the one with the caret.
     pub fn toggle_check(&mut self) -> bool {
         self.changes(|t| {
@@ -338,6 +412,17 @@ impl OnePage {
                 document.insert("[[");
             }
         }
+    }
+
+    pub fn on_empty_line(&self) -> bool {
+        if !self.placed {
+            return true;
+        }
+        let document = self.content.document();
+        let line = document.line(document.caret().line);
+        document.selection().is_none()
+            && line
+                .is_some_and(|l| l.text().trim().is_empty() && matches!(l.kind(), LineKind::Text))
     }
 
     /// Puts lines of their own below the line with the caret, or above it when the caret is at its start. The
@@ -428,10 +513,19 @@ impl OnePage {
             .collect()
     }
 
+    /// The other apps' things in the note, each once.
+    pub fn things(&self) -> Vec<scrap_core::Link> {
+        cards::to_watch(self.drawn_lines(|d| match d {
+            Drawn::Card { link, .. } => Some(link),
+            Drawn::Picture { .. } => None,
+        }))
+    }
+
     /// The files that the pictures name.
     pub fn pictures(&self) -> Vec<String> {
         self.drawn_lines(|d| match d {
             Drawn::Picture { target, .. } => Some(target),
+            Drawn::Card { .. } => None,
         })
     }
 }

@@ -9,7 +9,7 @@ use base64::Engine as _;
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 use ureq::http::{Method, Request, Response};
 
-use crate::provider::{Cond, Entry, Error, Listing, Provider, Result, is_synced, same_etag};
+use crate::provider::{Cond, Entry, Error, Listing, Provider, Result, is_listed, same_etag};
 
 mod discover;
 pub use discover::{connect, with_scheme};
@@ -602,7 +602,7 @@ impl Provider for WebDav {
         let mut unlisted = Vec::new();
         let mut queue: Vec<Prop> = top;
         while let Some(p) = queue.pop() {
-            if p.rel.is_empty() || !is_synced(&p.rel) {
+            if p.rel.is_empty() || !is_listed(&p.rel) {
                 if stale_part(&p.rel) {
                     let _ = self.send("DELETE", &self.url(&p.rel), &[], &[]);
                 }

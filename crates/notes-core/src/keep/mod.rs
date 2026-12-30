@@ -122,7 +122,7 @@ pub struct Summary {
     pub present: usize,
     /// Notes in Keep's trash, which are not imported.
     pub trashed: usize,
-    /// Notes among those added whose color is not carried over.
+    /// Notes among those added that have a color.
     pub colored: usize,
     /// Notes among those added that were shared; the sharing is not carried over.
     pub shared: usize,
@@ -239,7 +239,7 @@ impl Export {
         summary.notes += 1;
         summary.pinned += usize::from(n.pinned);
         summary.archived += usize::from(n.archived);
-        summary.colored += usize::from(n.colored);
+        summary.colored += usize::from(n.color.is_some());
         summary.shared += usize::from(n.shared);
     }
 }

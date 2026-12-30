@@ -2,6 +2,7 @@
 //! it (status, notes waiting to upload, conflicts, recent merges). Everything shown is rebuilt from
 //! the files and the account's database, so it survives a restart.
 
+use cosmic_ext_log::{debug, info, warning};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -158,6 +159,22 @@ impl Fail {
     }
 }
 
+/// Why the runs are stopping, while they are.
+static STOPPED: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+
+/// Whether this stop is news: the first one, or one for another reason.
+fn stopped_for(code: &'static str) -> bool {
+    STOPPED
+        .lock()
+        .is_ok_and(|mut s| s.replace(code) != Some(code))
+}
+
+fn recovered() {
+    if STOPPED.lock().is_ok_and(|mut s| s.take().is_some()) {
+        info!("sync-recovered", "Sync works again");
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     Syncing,
@@ -243,7 +260,9 @@ pub fn run<P: Provider>(e: &mut Engine<P>) -> Outcome {
                 + r.renamed.len()
                 + r.merged.len()
                 + r.conflicts.len();
-            crate::app::log(&format!(
+            recovered();
+            debug!(
+                "synced",
                 "sync done in {} ms: {} up, {} down, {} merged, {} conflicts, {} failed, {} waiting",
                 started.elapsed().as_millis(),
                 r.uploaded.len(),
@@ -252,21 +271,31 @@ pub fn run<P: Provider>(e: &mut Engine<P>) -> Outcome {
                 r.conflicts.len(),
                 r.failed.len(),
                 out.pending.len()
-            ));
-            for (_, why) in &r.failed {
-                crate::app::log(&format!("a note was not synced: {why}"));
+            );
+            if !r.failed.is_empty() {
+                warning!(
+                    "note-not-synced",
+                    "{} notes were not synced",
+                    r.failed.len()
+                );
             }
             out.failed = r.failed;
             out.moved = r.renamed;
         }
         Err(err) => {
             let fail = Fail::of(&err);
-            crate::app::log(&format!(
+            let line = format!(
                 "sync stopped after {} ms: {}, {} waiting",
                 started.elapsed().as_millis(),
                 fail.code(),
                 out.pending.len()
-            ));
+            );
+            // A warning when it starts or its reason changes, not at every try.
+            if stopped_for(fail.code()) {
+                warning!("sync-stopped", "{line}");
+            } else {
+                debug!("sync-stopped", "{line}");
+            }
             out.fail = Some(fail);
         }
     }

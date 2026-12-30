@@ -146,7 +146,9 @@ fn turn(d: &mut Document, dice: &mut Dice) {
         4 => d.perform(Action::Edit(Edit::Delete), shape),
         5 | 6 => {
             let command = Command::ALL[dice.roll(Command::ALL.len())];
-            let can = d.formats().can(command);
+            // In a cell it is for the next one, and behind the last makes a row.
+            let is_tab = command == Command::Indent && d.is_drawn_table(d.caret().line);
+            let can = is_tab || d.formats().can(command);
             d.perform(Action::Format(command), shape);
             if !can {
                 same(d, command.name());
@@ -193,8 +195,19 @@ fn turn(d: &mut Document, dice: &mut Dice) {
 
 /// The letters that are seen when no sign is on show.
 fn visible(d: &Document) -> String {
-    let shown = |l: &Line| show(l, Reveal::Hidden, d.syntax()).text.to_string();
-    d.lines().iter().map(shown).collect::<Vec<_>>().join("\n")
+    let shown = |(i, l): (usize, &Line)| match l.kind() {
+        LineKind::TableHead | LineKind::TableRow => {
+            let cells = (0..d.columns(i)).map(|c| d.shown_cell(i, c).text);
+            cells.collect::<Vec<_>>().join("|")
+        }
+        _ => show(l, Reveal::Hidden, d.syntax()).text,
+    };
+    d.lines()
+        .iter()
+        .enumerate()
+        .map(shown)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Whether the second text is the first with one more sign somewhere in it.

@@ -133,6 +133,27 @@ fn a_new_note_under_an_old_name_has_nothing_to_undo() {
     assert_eq!(body(&app), "another\n");
 }
 
+pub(super) const MILK: &str =
+    r#"{"card":1,"link":"scrap://org.example.Todo/milk","title":"Buy milk"}"#;
+pub(super) const MILK_LINE: &str = "[Buy milk](scrap://org.example.Todo/milk)";
+
+#[test]
+fn a_card_goes_below_the_line_that_is_written_in_and_undo_takes_it_out() {
+    let (_dir, mut app) = page_app();
+    outside(&mut app, &_dir, PLAN, "# Plan\none two\nthree\n");
+    open(&mut app, PLAN);
+    select(&mut app, (1, 3), (1, 3));
+    let _ = app.update(Message::PastedCard(MILK.into()));
+    let with = format!("# Plan\none two\n{MILK_LINE}\n\nthree\n");
+    assert_eq!(body(&app), with);
+    assert_eq!(app.x.wanted.len(), 1, "it is followed");
+    type_text(&mut app, "x");
+    assert_eq!(body(&app), with.replace("\n\n", "\nx\n"));
+    let _ = app.update(Message::Undo);
+    let _ = app.update(Message::Undo);
+    assert_eq!(body(&app), "# Plan\none two\nthree\n");
+}
+
 #[test]
 fn switching_the_editor_takes_along_what_is_not_saved_yet() {
     let (dir, mut app) = page_app();

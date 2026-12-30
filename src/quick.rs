@@ -1,6 +1,7 @@
 //! The Quick Note window: a small floating window whose text becomes a note in "Quick Notes" when it closes.
 //! It runs as its own process and writes only that one new file, so it can be open next to the main window.
 
+use cosmic_ext_log::{debug, error};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,12 +11,12 @@ use cosmic::app::{Core, Task};
 use cosmic::iced::{Length, Size, Subscription};
 use cosmic::widget::{self, column, container, text};
 use cosmic::{Application, ApplicationExt, Element, theme};
-use cosmic_ext_markdown::{Action, Binding, Command, Edit, KeyPress, Status};
+use cosmic_ext_markdown::{Action, Binding, Command, Edit, Formatted, KeyPress, Status};
 use notes_core::quick::Draft;
 
-use crate::app::clean;
+use crate::app::scrap::{WithCards, clean};
 use crate::app::unsaved::{RETRY_EVERY, Why};
-use crate::app::{DIALOG_FOCUS, MenuAction, log, starts_on};
+use crate::app::{DIALOG_FOCUS, MenuAction, starts_on};
 use crate::clip_read::Found;
 use crate::fl;
 use crate::keymap::{self, Does, EditorKey};
@@ -104,7 +105,7 @@ impl QuickNote {
         {
             Ok(saved) => {
                 if saved.is_some() {
-                    log("a quick note was saved");
+                    debug!("notes", "a quick note was saved");
                 }
                 self.text = OnePage::new("", false);
                 if let Some(d) = self.draft.take() {
@@ -113,7 +114,7 @@ impl QuickNote {
                 true
             }
             Err(e) => {
-                log("a quick note could not be saved");
+                error!("save-failed", "a quick note could not be saved");
                 self.failed = Some(Why::of(&e));
                 false
             }
@@ -131,7 +132,10 @@ impl QuickNote {
         }
         let kept = self.draft.as_mut().is_some_and(|d| d.write(&text).is_ok());
         if !kept {
-            log("the draft of a quick note could not be written");
+            error!(
+                "draft-failed",
+                "the draft of a quick note could not be written"
+            );
         }
         kept
     }
@@ -172,7 +176,7 @@ pub fn recover(vault: &std::path::Path) -> bool {
         notes_core::quick::recover(&d, vault, folder, Local::now())
     });
     if n > 0 {
-        log(&format!("{n} quick notes left behind were saved"));
+        debug!("notes", "{n} quick notes left behind were saved");
     }
     n > 0
 }
@@ -357,11 +361,20 @@ impl QuickNote {
                     return self.changed();
                 }
             }
+            // Text cut from a note keeps its cards.
             Message::Paste => {
                 let selected = self.text.caret_span();
                 let text = self.text.content.text();
                 self.pastes.add(0, text, Some(selected));
-                return crate::clip_read::read().map(|t| cosmic::Action::App(Message::Pasted(t)));
+                return crate::clip_read::read_data::<WithCards>().then(|t| match t {
+                    Ok(Some(WithCards(text))) => {
+                        Task::done(cosmic::Action::App(Message::Pasted(Ok(Some(text)))))
+                    }
+                    Ok(None) => {
+                        crate::clip_read::read().map(|t| cosmic::Action::App(Message::Pasted(t)))
+                    }
+                    Err(slow) => Task::done(cosmic::Action::App(Message::Pasted(Err(slow)))),
+                });
             }
             Message::Pasted(text) => {
                 self.slow = text.is_err();
@@ -449,7 +462,12 @@ impl QuickNote {
         let (place, keep) = paste.place(&before, user);
         self.text.place();
         self.text.select_span(place);
-        self.text.perform(Action::Edit(Edit::Paste(Arc::new(text))));
+        let from = Formatted {
+            html: Vec::new(),
+            plain: text,
+        };
+        self.text
+            .perform(Action::Edit(Edit::PasteFormatted(Arc::new(from))));
         let after = self.text.content.text();
         if keep {
             let kept = kept(user, place, before.len(), after.len());

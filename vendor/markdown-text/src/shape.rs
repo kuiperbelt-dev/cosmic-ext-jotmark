@@ -20,6 +20,11 @@ pub trait Shape {
     /// The shown byte nearest to `x` in a row, and whether it belongs to the end of what is before it.
     fn hit(&mut self, line: &Line, shown: &Shown, row: usize, x: f32) -> (usize, bool);
 
+    /// The column of a table with so many that is under a place across.
+    fn column(&mut self, _columns: usize, _x: f32) -> usize {
+        0
+    }
+
     /// Whether the text of the line runs from right to left.
     fn right_to_left(&mut self, _line: &Line, _shown: &Shown) -> bool {
         false

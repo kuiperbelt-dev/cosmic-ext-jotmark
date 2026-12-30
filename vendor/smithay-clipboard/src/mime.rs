@@ -101,12 +101,23 @@ impl MimeType {
         offered_mime_types: &[String],
         allowed_mime_types: &[Self],
     ) -> Option<Self> {
-        allowed_mime_types
-            .iter()
-            .find(|allowed| {
-                offered_mime_types.iter().any(|offered| offered.as_str() == allowed.as_ref())
-            })
-            .cloned()
+        allowed_mime_types.iter().find_map(|allowed| {
+            // `type/subtype;*` takes that type with whatever parameters it is offered with, and
+            // answers with the offered name.
+            if let Some(wanted) = allowed.as_ref().strip_suffix(";*") {
+                return offered_mime_types
+                    .iter()
+                    .find(|offered| {
+                        let essence = offered.split(';').next().unwrap_or_default().trim();
+                        essence.eq_ignore_ascii_case(wanted)
+                    })
+                    .map(|offered| MimeType::Other(Cow::Owned(offered.clone())));
+            }
+            offered_mime_types
+                .iter()
+                .any(|offered| offered.as_str() == allowed.as_ref())
+                .then(|| allowed.clone())
+        })
     }
 }
 
@@ -148,5 +159,20 @@ mod tests {
             MimeType::from(Cow::Borrowed(ALLOWED_TEXT_MIME_TYPES[2])),
             MimeType::Text(crate::mime::Text::TextPlain)
         );
+    }
+
+    #[test]
+    fn a_type_with_any_parameters_is_answered_with_the_offered_name() {
+        let offered = [
+            "text/plain".to_string(),
+            "application/x-thing;windows_formatname=\"Link\"".to_string(),
+        ];
+        let find = |allowed: &'static str| {
+            MimeType::find_allowed(&offered, &[MimeType::Other(Cow::Borrowed(allowed))])
+                .map(|m| m.to_string())
+        };
+        assert_eq!(find("application/x-thing;*").as_deref(), Some(offered[1].as_str()));
+        assert_eq!(find("application/x-thing"), None);
+        assert_eq!(find("application/x-other;*"), None);
     }
 }

@@ -135,7 +135,7 @@ fn others_see_what_is_seen() {
                 12 | 13 => Action::Edit(Edit::Enter),
                 14..=16 => Action::Edit(Edit::Backspace),
                 17 => Action::Edit(Edit::Delete),
-                18 | 19 => Action::Format(dice.pick(&Command::ALL)),
+                18 | 19 => Action::Format(dice.pick(Command::TEXT)),
                 20 => Action::Edit(Edit::Paste(dice.pick(WORDS_IN_NOTES).to_string().into())),
                 21 => Action::Move(dice.pick(&[Motion::Left, Motion::Right, Motion::End])),
                 22 => Action::Undo,

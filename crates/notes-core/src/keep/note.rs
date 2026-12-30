@@ -1,5 +1,6 @@
 //! One Keep note as Takeout writes it (JSON), and the Markdown it becomes.
 
+use crate::NoteColor;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::Value;
 
@@ -24,7 +25,7 @@ pub(super) struct KeepNote {
     pub pinned: bool,
     pub archived: bool,
     pub trashed: bool,
-    pub colored: bool,
+    pub color: Option<NoteColor>,
     pub shared: bool,
     pub created: i64,
     pub edited: i64,
@@ -73,6 +74,23 @@ fn one_line(s: &str) -> String {
         .join(" ")
 }
 
+/// Keep's name for a color as the nearest here. Brown and gray are none of the eight, so their shade is taken.
+fn color(keep: &str) -> Option<NoteColor> {
+    Some(match keep {
+        "RED" => NoteColor::Red,
+        "ORANGE" => NoteColor::Orange,
+        "YELLOW" => NoteColor::Yellow,
+        "GREEN" => NoteColor::Green,
+        "TEAL" => NoteColor::Teal,
+        "BLUE" | "CERULEAN" => NoteColor::Blue,
+        "PURPLE" => NoteColor::Purple,
+        "PINK" => NoteColor::Pink,
+        "BROWN" => NoteColor::Own([0x9c, 0x72, 0x5a]),
+        "GRAY" => NoteColor::Own([0x8f, 0x93, 0x98]),
+        _ => return None,
+    })
+}
+
 impl KeepNote {
     /// `None` when the JSON is not a Keep note.
     pub(super) fn parse(json: &[u8], dir: &str) -> Option<KeepNote> {
@@ -115,7 +133,7 @@ impl KeepNote {
             pinned: flag(&v, "isPinned"),
             archived: flag(&v, "isArchived"),
             trashed: flag(&v, "isTrashed"),
-            colored: !matches!(str_of(&v, "color").as_str(), "" | "DEFAULT"),
+            color: color(&str_of(&v, "color")),
             shared: !array(&v, "sharees").is_empty(),
             created: v
                 .get("createdTimestampUsec")
@@ -211,6 +229,9 @@ impl KeepNote {
         }
         if !self.labels.is_empty() {
             front.push(format!("tags: [{}]", self.labels.join(", ")));
+        }
+        if let Some(color) = self.color {
+            front.push(color.front_line());
         }
         let mut blocks: Vec<String> = Vec::new();
         if !self.title.is_empty() {
