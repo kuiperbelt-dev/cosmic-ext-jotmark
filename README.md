@@ -2,13 +2,13 @@
 
 # Jotmark
 
-Write it down before you forget it. Just a simple note-taking app with some cloud syncing, and your notes are ordinary text files in a folder, so you'll never be stuck with it.
+A notes app that keeps your notes as Markdown files in a normal folder. Imports from Google Keep and syncs with Nextcloud or another WebDAV server.
 
 [Manual](docs/MANUAL.md) · [kuiperbelt.dev/jotmark](https://kuiperbelt.dev/jotmark/) · [What's new](CHANGELOG.md)
 
 ![The Jotmark window with folders and tags, a list of notes, and an open note with a table and checkboxes](docs/images/main.png)
 
-The files are Markdown, which is plain text with a few signs for headings, lists and links. Obsidian can open the same folder. You can bring your notes over from Google Keep, and sync them with Nextcloud or another WebDAV server.
+The files are Markdown, which is plain text with a few signs for headings, lists and links. Obsidian can open the same folder.
 
 View your notes as a list or as cards, give them colors, and put them in the order you like. Copy a reminder in [Listastic](https://github.com/kuiperbelt-dev/cosmic-ext-listastic) and paste it into a note: it stays live, so you can check it off there or here. Other apps can offer such cards too; [Scrap](https://github.com/kuiperbelt-dev/scrap) says how.
 
