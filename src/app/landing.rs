@@ -12,6 +12,7 @@ use crate::pending::kept;
 impl App {
     /// Remembers the open note and the place in it for a paste. `None` without a note.
     pub(super) fn begin_paste(&mut self) -> Option<u64> {
+        self.withdraw_card_offer();
         let o = self.desk.get_mut()?;
         self.x.paste_seq += 1;
         let id = self.x.paste_seq;
@@ -33,6 +34,15 @@ impl App {
         off.is_some()
     }
 
+    /// The clipboard had nothing for the paste `id`. One that was taken back says nothing.
+    fn nothing_to_paste(&mut self, id: u64) -> Task<Message> {
+        self.desk.forget_paste(id);
+        if self.x.paste_off == Some(id) {
+            return Task::none();
+        }
+        self.small_failure(fl!("paste-nothing"))
+    }
+
     /// What a paste that was asked for as `id` has come to.
     pub(super) fn arrived(&mut self, id: u64, message: Message) -> Task<Message> {
         match message {
@@ -43,9 +53,9 @@ impl App {
                 return self.on_message(message);
             }
             Message::PastedText(None) | Message::Page(PageMsg::Pasted(None)) => {
-                self.desk.forget_paste(id);
-                return Task::none();
+                return self.nothing_to_paste(id);
             }
+            Message::PastedText(Some(ref t)) if t.is_empty() => return self.nothing_to_paste(id),
             _ => {}
         }
         let Some(paste) = self.desk.get_mut().and_then(|o| o.pastes.take(id)) else {
@@ -69,7 +79,16 @@ impl App {
         }
         o.text.end_undo_run();
         self.popup = None;
+        // What a paste of the clipboard ends in; a card and the app's answer for one are not.
+        let from_clipboard = matches!(
+            message,
+            Message::PastedText(Some(_))
+                | Message::Page(PageMsg::Pasted(Some(_)))
+                | Message::Pasted(_)
+                | Message::Dropped(_)
+        );
         let task = self.on_message(message);
+        let mut offer = Task::none();
         if let Some(o) = self.desk.get_mut() {
             let after = o.text.body();
             if let (Some(user), Some((place, keep))) = (user, place) {
@@ -82,7 +101,10 @@ impl App {
             }
             o.text.end_undo_run();
             o.pastes.go_on(&after, o.text.caret_span());
+            if from_clipboard && after != before {
+                offer = self.look_for_card(before, place.map(|(place, _)| place));
+            }
         }
-        task
+        Task::batch([task, offer])
     }
 }

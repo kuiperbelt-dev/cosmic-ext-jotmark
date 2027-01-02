@@ -32,6 +32,8 @@ for f in /usr/bin/cosmic-ext-jotmark \
     /usr/share/icons/hicolor/scalable/apps/dev.kuiperbelt.Jotmark.svg \
     /usr/share/icons/hicolor/symbolic/apps/dev.kuiperbelt.Jotmark-symbolic.svg \
     /usr/share/metainfo/dev.kuiperbelt.Jotmark.metainfo.xml \
+    /usr/share/gnome-shell/search-providers/dev.kuiperbelt.Jotmark.search-provider.ini \
+    /usr/share/dbus-1/services/dev.kuiperbelt.Jotmark.SearchProvider.service \
     /usr/share/doc/cosmic-ext-jotmark/copyright; do
     test -e "$f" || { echo "missing $f"; exit 1; }
 done

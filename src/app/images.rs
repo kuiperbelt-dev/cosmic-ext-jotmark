@@ -2,14 +2,13 @@
 //! ones the open note shows.
 
 use cosmic_ext_log::{debug, error, warning};
-use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use cosmic::app::Task;
-use cosmic::iced::clipboard::mime::AllowedMimeTypes;
 use cosmic::iced::widget::text_editor::{Action, Edit};
 use cosmic::widget::image::Handle;
+use cosmic_ext_parts::transfer::{self, Given, Load, Wants};
 
 use crate::clip_read::TooSlow;
 use notes_core::blocks::is_image_name;
@@ -18,14 +17,34 @@ use super::dialogs::Keyboard;
 use super::extras::Slow;
 use super::page::on_found;
 use super::unsaved::Why;
-use super::{App, Clip, Message, ScrapMsg};
+use super::{App, Message, ScrapMsg};
 use crate::text::{OnePage, pictures_of};
 
 /// The widest a picture is decoded for the note column; bigger ones are shrunk for drawing only.
 const MAX_PX: u32 = 1400;
 
-/// Picture bytes from the clipboard and the file extension their type implies.
-pub struct ClipImage(pub Vec<u8>, pub String);
+/// The longest time between the two presses of a double click.
+const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// Says that a drag carries a picture of a note, so that Jotmark itself does not take it in again.
+const PICTURE_MIME: &str = "application/x-jotmark-picture";
+
+/// What a program gets that a picture of a note is dragged to. The file is read only when it is asked for.
+pub(crate) fn picture_out(path: &std::path::Path) -> Load {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let ext = path.extension().unwrap_or_default().to_string_lossy();
+    let ext = ext.to_ascii_lowercase();
+    let mut out = Load::new(name.as_ref())
+        .own(PICTURE_MIME, name.as_bytes())
+        .named_file(path)
+        .files(&[path.to_path_buf()])
+        .text(name.as_ref());
+    let ext = if ext == "jpeg" { "jpg" } else { &ext };
+    if let Some((mime, _)) = MIMES.iter().find(|(_, e)| *e == ext) {
+        out = out.own_file(*mime, path);
+    }
+    out
+}
 
 pub(super) const MIMES: [(&str, &str); 5] = [
     ("image/png", "png"),
@@ -34,54 +53,6 @@ pub(super) const MIMES: [(&str, &str); 5] = [
     ("image/gif", "gif"),
     ("image/bmp", "bmp"),
 ];
-
-impl AllowedMimeTypes for ClipImage {
-    fn allowed() -> Cow<'static, [String]> {
-        Cow::Owned(MIMES.iter().map(|(m, _)| m.to_string()).collect())
-    }
-}
-
-impl TryFrom<(Vec<u8>, String)> for ClipImage {
-    type Error = ();
-
-    fn try_from((bytes, mime): (Vec<u8>, String)) -> Result<Self, ()> {
-        let ext = MIMES.iter().find(|(m, _)| *m == mime).ok_or(())?.1;
-        Ok(ClipImage(bytes, ext.to_string()))
-    }
-}
-
-/// The files a `text/uri-list` drop names, as paths.
-pub fn paths_of_uri_list(data: &[u8]) -> Vec<PathBuf> {
-    String::from_utf8_lossy(data)
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("file://"))
-        .map(|p| PathBuf::from(percent_decode(p.strip_prefix("localhost").unwrap_or(p))))
-        .collect()
-}
-
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let hex = |x: u8| (x as char).to_digit(16);
-        match (
-            b[i],
-            b.get(i + 1).and_then(|c| hex(*c)),
-            b.get(i + 2).and_then(|c| hex(*c)),
-        ) {
-            (b'%', Some(h), Some(l)) => {
-                out.push((h * 16 + l) as u8);
-                i += 3;
-            }
-            (c, _, _) => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
 
 fn decode(path: &std::path::Path) -> Option<Handle> {
     let mut img = image::open(path).ok()?;
@@ -100,6 +71,17 @@ fn read_plain() -> cosmic::iced::Task<Message> {
     on_found(crate::clip_read::read(), |text| {
         cosmic::iced::Task::done(Message::PastedText(text))
     })
+}
+
+/// Whether a note can hold any of it.
+pub(super) fn fits(what: &Given) -> bool {
+    match what {
+        Given::Files(paths) => paths.iter().any(|p| {
+            is_image_name(&p.to_string_lossy()) || super::paste_card::offer_for(p).is_some()
+        }),
+        Given::File { ext, .. } => is_image_name(&format!(".{ext}")),
+        what => *what != Given::Nothing,
+    }
 }
 
 /// What the clipboard reads end in, as the arrival of the paste `id`.
@@ -151,6 +133,7 @@ impl App {
 
     fn load_images_of(&mut self, rel: &str, targets: &[String]) {
         self.x.images.clear();
+        self.x.images_of = rel.to_string();
         for target in targets {
             let Some(path) = self.vault.find_attachment(rel, target) else {
                 continue;
@@ -172,47 +155,94 @@ impl App {
         }
     }
 
-    pub(super) fn paste(&mut self) -> Task<Message> {
-        if self.keyboard == Keyboard::Search || self.desk.get().is_none() {
+    /// A click on a picture in the rich view edits its line, once no second click has come.
+    pub(super) fn picture_clicked(&mut self, line: usize) -> Task<Message> {
+        self.x.picture_clicks = self.x.picture_clicks.wrapping_add(1);
+        let click = self.x.picture_clicks;
+        let rel = self.open_rel().unwrap_or_default().to_string();
+        cosmic::task::future(async move {
+            tokio::time::sleep(DOUBLE_CLICK).await;
+            Message::PictureEdit(click, rel, line)
+        })
+    }
+
+    pub(super) fn picture_edit(&mut self, click: u32, rel: &str, line: usize) -> Task<Message> {
+        if click != self.x.picture_clicks || self.open_rel().unwrap_or_default() != rel {
             return Task::none();
+        }
+        self.edit_at(line)
+    }
+
+    /// Shows the file of a picture in the previewer, else in whatever the desktop opens it with.
+    pub(super) fn open_picture(&mut self, target: &str) -> Task<Message> {
+        self.x.picture_clicks = self.x.picture_clicks.wrapping_add(1);
+        let Some(path) = self.vault.find_attachment(&self.x.images_of, target) else {
+            return self.small_failure(crate::fl!("image-missing", name = target));
+        };
+        cosmic::iced::Task::future(
+            async move { (!crate::previewer::show(&path).await).then_some(path) },
+        )
+        .then(|path| match path {
+            Some(path) => cosmic::iced::Task::done(cosmic::Action::App(Message::OpenUrl(
+                path.to_string_lossy().into_owned(),
+            ))),
+            None => cosmic::iced::Task::none(),
+        })
+    }
+
+    /// Pastes into the open note. With none open, what the clipboard has begins one.
+    pub(super) fn paste(&mut self) -> Task<Message> {
+        if self.keyboard == Keyboard::Search {
+            return Task::none();
+        }
+        if self.desk.get().is_none() || self.note_hidden() {
+            return self.paste_new();
         }
         let Some(id) = self.begin_paste() else {
             return Task::none();
         };
-        // One value pasted on an empty line becomes a card, when an app makes one of it.
-        let for_card = self.desk.get().is_some_and(|o| o.text.on_empty_line());
-        if self.has_page() {
-            return arriving(id, super::page::read_clipboard(for_card));
-        }
-        // Text wins over a picture of it, where text can be written. The rich view takes only pictures.
-        let source = self.source_mode();
-        let plain = move |d| match d {
-            Some(Clip::Picture(..)) if source => super::page::read_words_or_picture(read_plain),
-            Some(Clip::Card(bytes)) => cosmic::iced::Task::done(Message::PastedCard(bytes)),
-            Some(Clip::Picture(bytes, ext)) => {
-                cosmic::iced::Task::done(Message::Pasted((bytes, ext)))
-            }
-            Some(Clip::Markdown(text)) => cosmic::iced::Task::done(Message::PastedText(Some(text))),
-            None => read_plain(),
+        let read = if self.has_page() {
+            super::page::read_clipboard(true, super::page::read_text)
+        } else {
+            // The rich view takes only pictures, unless a card is being typed after.
+            let writes = self.source_mode() || self.writes_on();
+            super::page::read_clipboard(writes, read_plain)
         };
-        let read = on_found(crate::clip_read::read_data::<Clip>(), move |d| {
-            if !for_card || matches!(d, Some(Clip::Card(_) | Clip::Markdown(_))) {
-                return plain(d);
-            }
-            // A spreadsheet offers a picture of the cell too, which comes after the cell itself.
-            let d = std::sync::Arc::new(std::sync::Mutex::new(Some(d)));
-            super::paste_card::read_offer(false).then(move |offer| match offer {
-                Err(TooSlow) => cosmic::iced::Task::done(Message::PasteSlow),
-                Ok(Some(offer)) if super::paste_card::one_value(&offer.text) => {
-                    cosmic::iced::Task::done(Message::Scrap(ScrapMsg::Offered(offer)))
-                }
-                Ok(_) => plain(d.lock().unwrap_or_else(|e| e.into_inner()).take().flatten()),
+        arriving(id, read)
+    }
+
+    /// Reads the clipboard for a new note. It is made only once there is something for it.
+    fn paste_new(&mut self) -> Task<Message> {
+        if self.trash_or_conflicts() {
+            return Task::none();
+        }
+        transfer::paste(App::drops(), |got| {
+            cosmic::Action::App(match got {
+                Ok(what) => Message::NewFromPaste(what),
+                Err(_) => Message::PasteSlow,
             })
-        });
-        arriving(
-            id,
-            super::paste_card::file_or(read).map(cosmic::Action::App),
-        )
+        })
+    }
+
+    pub(super) fn new_from_paste(&mut self, what: Given) -> Task<Message> {
+        if !fits(&what) {
+            return self.small_failure(crate::fl!("paste-nothing"));
+        }
+        self.new_note_with(|app| match what {
+            // A paste keeps the looks of text, and a card as it is.
+            Given::Own { .. } | Given::Text(_) | Given::Links(_) if app.has_page() => app.paste(),
+            what => app.put_dropped(what),
+        })
+    }
+
+    /// Makes a note and has `put` fill it.
+    fn new_note_with(&mut self, put: impl FnOnce(&mut App) -> Task<Message>) -> Task<Message> {
+        let made = self.new_note();
+        // Without a new note the open one must not get it.
+        if !self.desk.never_written() {
+            return made;
+        }
+        Task::batch([made, put(self)])
     }
 
     /// "Paste as Card": whatever is selected on the clipboard, wherever the caret is.
@@ -341,11 +371,40 @@ impl App {
         Task::batch([said, save])
     }
 
-    /// Whether the drop target should accept these types.
-    pub fn drop_mimes() -> Vec<Cow<'static, str>> {
-        vec![
-            Cow::Borrowed(scrap_core::MIME),
-            Cow::Borrowed("text/uri-list"),
-        ]
+    /// What was dragged in: a card, files, a picture or text.
+    pub(super) fn put_dropped(&mut self, what: Given) -> Task<Message> {
+        match what {
+            // The one format of our own that [`App::drops`] names is a card.
+            Given::Own { bytes, .. } => self.put_card(&bytes),
+            Given::Files(paths) => self.dropped(paths),
+            Given::File { stem, ext, bytes } if is_image_name(&format!(".{ext}")) => {
+                self.add_pictures(vec![(stem, bytes, ext.to_string())])
+            }
+            // A web address is text: nothing is fetched.
+            Given::Links(links) => self.put_dropped(Given::Text(links.join("\n"))),
+            Given::Text(text) if self.has_page() => self.paste_text(text),
+            Given::Text(text) => self.change(|t| {
+                t.add_pictures(vec![text]);
+                true
+            }),
+            Given::File { .. } | Given::Nothing => {
+                self.small_failure(crate::fl!("drop-not-usable"))
+            }
+        }
+    }
+
+    /// Something was let go over the notes: it begins a new one. Nothing is made for what no note can hold.
+    pub(super) fn new_from_drop(&mut self, what: Given) -> Task<Message> {
+        if !fits(&what) {
+            return self.small_failure(crate::fl!("drop-not-usable"));
+        }
+        self.new_note_with(|app| app.put_dropped(what))
+    }
+
+    /// What the drop areas take.
+    pub fn drops() -> Wants {
+        // A note or a picture dragged out of Jotmark is not a drop on its own note or cards.
+        let wants = Wants::new().own(scrap_core::MIME).files().pictures().text();
+        wants.not(super::NOTE_MIME).not(PICTURE_MIME)
     }
 }

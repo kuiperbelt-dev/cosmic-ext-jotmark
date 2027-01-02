@@ -76,7 +76,7 @@ enum What {
     },
     /// Open it in its own app
     Show { link: Link },
-    /// Use one of its controls: a button takes no value, a check box takes on or off
+    /// Use one of its controls: a button takes no value, a check box takes on or off, a progress bar 0 to 1
     Run {
         link: Link,
         action: String,
@@ -466,6 +466,7 @@ fn input_for(card: &Card, action: &str, value: String) -> Result<Input, Box<dyn 
         },
         Some(Part::ChoicePicker { .. }) => Ok(Input::Choose(value)),
         Some(Part::DateTimeInput { .. }) => Ok(Input::Pick(value.parse()?)),
+        Some(Part::Progress { .. }) => Ok(Input::Seek(value.parse()?)),
         Some(_) => Err("a button takes no value".into()),
         None => Err(Fault::NotOffered(action.into()).into()),
     }
@@ -570,6 +571,10 @@ impl Owner for Program {
             Input::Choose(v) => args.push(v),
             Input::Pick(value) => {
                 when = value.to_string();
+                args.push(&when);
+            }
+            Input::Seek(to) => {
+                when = to.to_string();
                 args.push(&when);
             }
         }

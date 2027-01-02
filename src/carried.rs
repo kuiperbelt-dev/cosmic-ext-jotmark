@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use cosmic_ext_new_id::{Carried, carry, home_folders};
-use notes_sync::secret;
+use google_drive::secret;
 use zbus::zvariant::Value;
 
 static OLD_IN_USE: AtomicBool = AtomicBool::new(false);
@@ -25,6 +25,19 @@ pub fn folder_id() -> &'static str {
 /// Uses the folders of the earlier version where they are.
 pub fn use_old_folders() {
     OLD_IN_USE.store(true, Ordering::Relaxed);
+}
+
+/// Chooses the folders to read without copying anything: the earlier version's, while its settings have not been taken
+/// over.
+pub fn read_from_where_they_are() {
+    let folders = home_folders(crate::OLD_APP_ID, crate::APP_ID);
+    // The last one is the settings.
+    if folders
+        .last()
+        .is_some_and(|f| f.old.is_dir() && !f.new.exists())
+    {
+        use_old_folders();
+    }
 }
 
 /// Copies the folders of the earlier version. Call before anything reads or makes them. When that fails, this run uses

@@ -1,7 +1,6 @@
 //! The new editor in the window: what it sends, its clipboard, the dialog for a link, and the switch between the
 //! editors.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::clip_read::{Found, TooSlow, read_data};
@@ -12,15 +11,15 @@ use cosmic::iced::clipboard::mime::AllowedMimeTypes;
 use cosmic::iced::{Point, Rectangle};
 use cosmic_ext_markdown::clipboard::{self, Offer};
 use cosmic_ext_markdown::{Action, CaretPlace, Clip, Command, Edit, EditLink, Formatted};
+use cosmic_ext_parts::transfer::{self, Given, Wants};
 use notes_core::drawn_table;
 use scrap_core::MIME;
 
-use super::ScrapMsg;
 use super::dialogs::{Keyboard, focus_dialog};
 use super::images::MIMES;
 use super::paste_card;
 use super::scrap::{WithCards, cards_in};
-use super::{App, ClipImage, MenuAction, Message, Nav, write_config};
+use super::{App, MenuAction, Message, Nav, write_config};
 use crate::caret::Caret;
 use crate::rich::Link;
 use crate::text::{Drawn, OnePage, drawn};
@@ -43,27 +42,16 @@ pub enum PageMsg {
     LinkSave,
     LinkCancel,
     /// Something was dropped at a point of the window.
-    Dropped(Dropped, Point),
+    Dropped(Given, Point),
     /// The same with the point in the editor, when it was over it.
-    Landed(Dropped, Option<Point>),
+    Landed(Given, Option<Point>),
     /// An action in the text of a deleted note, which is only read.
     Deleted(Action),
 }
 
-#[derive(Clone, Debug)]
-pub enum Dropped {
-    Card(Vec<u8>),
-    Files(Vec<PathBuf>),
-}
-
 impl PageMsg {
-    pub fn dropped(mime: &str, data: Vec<u8>, x: f64, y: f64) -> Message {
-        let what = if mime == MIME {
-            Dropped::Card(data)
-        } else {
-            Dropped::Files(super::paths_of_uri_list(&data))
-        };
-        Message::Page(PageMsg::Dropped(what, Point::new(x as f32, y as f32)))
+    pub fn dropped(what: Given, at: Point) -> Message {
+        Message::Page(PageMsg::Dropped(what, at))
     }
 }
 
@@ -73,30 +61,6 @@ pub struct LinkForm {
     pub label: String,
     pub address: String,
     pub failed: bool,
-}
-
-/// Words as every program offers them, to tell copied text with a picture of itself from a picture.
-struct Words;
-
-impl TryFrom<(Vec<u8>, String)> for Words {
-    type Error = ();
-
-    fn try_from((bytes, _): (Vec<u8>, String)) -> Result<Self, ()> {
-        let blank = bytes.iter().all(|b| b.is_ascii_whitespace() || *b == 0);
-        (!blank).then_some(Words).ok_or(())
-    }
-}
-
-impl AllowedMimeTypes for Words {
-    fn allowed() -> std::borrow::Cow<'static, [String]> {
-        let all = [
-            clipboard::OWN,
-            "text/plain;charset=utf-8",
-            "UTF8_STRING",
-            "text/plain",
-        ];
-        all.map(String::from).to_vec().into()
-    }
 }
 
 struct CardBytes(Vec<u8>);
@@ -126,9 +90,9 @@ pub(super) fn on_found<T: Send + 'static>(
     })
 }
 
-/// Reads the best of what the clipboard has: a card, Markdown with cards, one value another app makes a card of
-/// (when `for_card`), text with its looks, a picture.
-pub(super) fn read_clipboard(for_card: bool) -> Task<Message> {
+/// Reads the best of what the clipboard has for the open note: a card, Markdown with cards, then what a drop would
+/// add. `words` reads the text. `writes` is whether text can be written, and so wins over a picture of it.
+pub(super) fn read_clipboard(writes: bool, words: Words) -> Task<Message> {
     let read = on_found(read_data::<CardBytes>(), move |card| {
         if let Some(CardBytes(bytes)) = card {
             return cosmic::iced::Task::done(Message::PastedCard(bytes));
@@ -137,33 +101,36 @@ pub(super) fn read_clipboard(for_card: bool) -> Task<Message> {
             if let Some(WithCards(markdown)) = markdown {
                 return cosmic::iced::Task::done(Message::PastedText(Some(markdown)));
             }
-            if !for_card {
-                return read_words_or_picture(read_text);
-            }
-            paste_card::read_offer(false).then(|offer| match offer {
-                Err(TooSlow) => cosmic::iced::Task::done(Message::PasteSlow),
-                Ok(Some(offer)) if paste_card::one_value(&offer.text) => {
-                    cosmic::iced::Task::done(Message::Scrap(ScrapMsg::Offered(offer)))
-                }
-                Ok(_) => read_words_or_picture(read_text),
-            })
+            as_dropped(writes, words)
         })
     });
     paste_card::file_or(read).map(cosmic::Action::App)
 }
 
-/// Takes `text` when the clipboard has words, else its picture.
-pub(super) fn read_words_or_picture(
-    text: fn() -> cosmic::iced::Task<Message>,
-) -> cosmic::iced::Task<Message> {
-    on_found(read_data::<Words>(), move |words| {
-        if words.is_some() {
-            return text();
+/// Reads the clipboard's text, for the kind of editor that asks.
+pub(super) type Words = fn() -> cosmic::iced::Task<Message>;
+
+/// A picture or a file on the clipboard goes in as a dropped one does; else its text is read.
+fn as_dropped(writes: bool, words: Words) -> cosmic::iced::Task<Message> {
+    let wants = Wants::new().files().pictures();
+    let wants = if writes { wants.text() } else { wants };
+    transfer::paste(wants, |got| got).then(move |got| match got {
+        // A picture that came with no name.
+        Ok(Given::File {
+            stem: None,
+            ext,
+            bytes,
+        }) if super::images::MIMES.iter().any(|(_, e)| *e == ext) => {
+            cosmic::iced::Task::done(Message::Pasted((bytes, ext.to_string())))
         }
-        on_found(read_data::<ClipImage>(), move |picture| match picture {
-            Some(ClipImage(bytes, ext)) => cosmic::iced::Task::done(Message::Pasted((bytes, ext))),
-            None => text(),
-        })
+        Ok(what @ (Given::Files(_) | Given::File { .. })) if super::images::fits(&what) => {
+            cosmic::iced::Task::done(Message::Dropped(what))
+        }
+        Ok(Given::Links(links)) => {
+            cosmic::iced::Task::done(Message::PastedText(Some(links.join("\n"))))
+        }
+        Ok(_) => words(),
+        Err(_) => cosmic::iced::Task::done(Message::PasteSlow),
     })
 }
 
@@ -221,7 +188,7 @@ fn text_edit(own: Option<Vec<u8>>, html: Option<Vec<u8>>, plain: Option<Vec<u8>>
     }
 }
 
-fn read_text() -> cosmic::iced::Task<Message> {
+pub(super) fn read_text() -> cosmic::iced::Task<Message> {
     let done = |edit| cosmic::iced::Task::done(Message::Page(PageMsg::Pasted(edit)));
     on_found(read_data::<Raw<0>>(), move |own| {
         if let Some(Raw(own)) = own {
@@ -404,10 +371,7 @@ impl App {
                     t.go_to_point(x, y);
                     self.keyboard = Keyboard::Note;
                 }
-                let put = match what {
-                    Dropped::Card(bytes) => self.put_card(&bytes),
-                    Dropped::Files(paths) => self.dropped(paths),
-                };
+                let put = self.put_dropped(what);
                 return Task::batch([put, self.give_back()]);
             }
             PageMsg::Deleted(action) => {

@@ -10,6 +10,7 @@ use cosmic::widget;
 use cosmic::widget::image::Handle;
 use notes_core::{DeletedFolder, Rename, Trashed};
 
+use super::card_offer::CardOffer;
 use super::folders::{FolderEdit, MenuTarget, Moving};
 use super::last::LastAction;
 use super::sync_ops::Removal;
@@ -110,6 +111,9 @@ pub struct Extras {
     pub undo_seq: u64,
     pub rename_id: widget::Id,
     pub tags_open: bool,
+    /// The dialog for the marked note's tags: the tags in use when it opened, so that none moves or goes while one
+    /// clicks.
+    pub tags_ask: Option<Vec<String>>,
     /// The colors under the toolbar are on show.
     pub colors_open: bool,
     /// The dialog for a color of one's own.
@@ -122,6 +126,8 @@ pub struct Extras {
     pub cards: crate::cards::Cards,
     /// The note being dragged to another place, and where it would land.
     pub sort: crate::sorting::Sort,
+    /// The text of the note being dragged, for the program it is dropped on.
+    pub text_out: std::sync::Arc<std::sync::Mutex<String>>,
     /// -1 or 1 while the dragged note is held at an edge of the page, which then scrolls.
     pub sort_edge: i8,
     /// The links of the open note that are followed.
@@ -162,11 +168,23 @@ pub struct Extras {
     /// The addresses the desktop was asked to open.
     #[cfg(test)]
     pub handed_on: Vec<String>,
+    /// The pretend Google of a test.
+    #[cfg(test)]
+    pub google: Option<crate::syncing::Google>,
+    /// The next engine's runs stop before the write after this many, as if the app had ended.
+    #[cfg(test)]
+    pub stop_after: Option<usize>,
     pub sign_in_field: widget::Id,
     /// Where the editor's caret was last reported.
     pub caret: Option<crate::caret::Caret>,
     /// When a link in the rich view was last clicked: the click also reaches the block under it.
     pub link_clicked: Option<std::time::Instant>,
+    /// When a card's progress bar was last let go.
+    pub bar_let_go: Option<std::time::Instant>,
+    /// Counts clicks on pictures: only the last one, and not one that became a double click, goes on to edit.
+    pub picture_clicks: u32,
+    /// The note whose pictures are in `images`.
+    pub images_of: String,
     /// The folder name being typed.
     pub folder_edit: Option<FolderEdit>,
     pub folder_id: widget::Id,
@@ -184,6 +202,8 @@ pub struct Extras {
     pub deleted_folders: Vec<(u64, DeletedFolder)>,
     /// The last delete or move, while Ctrl+Z is for it.
     pub last: Option<LastAction>,
+    /// The toast that offers a card of what was just pasted.
+    pub card_offer: Option<CardOffer>,
     /// When the Delete button over a note was last pressed.
     pub delete_clicked: Option<std::time::Instant>,
     /// While the notes folder is missing because another one took its place: the folder that was open.
@@ -200,6 +220,7 @@ impl Default for Extras {
     fn default() -> Self {
         Extras {
             sort: Default::default(),
+            text_out: Default::default(),
             sort_edge: 0,
             drawer: None,
             quit_ask: false,
@@ -226,6 +247,7 @@ impl Default for Extras {
             undo_seq: 0,
             rename_id: widget::Id::new("notes-rename"),
             tags_open: false,
+            tags_ask: None,
             colors_open: false,
             picker: None,
             tag_input: String::new(),
@@ -254,10 +276,17 @@ impl Default for Extras {
             #[cfg(test)]
             stored: Vec::new(),
             #[cfg(test)]
+            google: None,
+            #[cfg(test)]
+            stop_after: None,
+            #[cfg(test)]
             handed_on: Vec::new(),
             sign_in_field: widget::Id::new("notes-sign-in"),
             caret: None,
             link_clicked: None,
+            bar_let_go: None,
+            picture_clicks: 0,
+            images_of: String::new(),
             folder_edit: None,
             folder_id: widget::Id::new("notes-folder-name"),
             moving: None,
@@ -269,6 +298,7 @@ impl Default for Extras {
             moves: Vec::new(),
             deleted_folders: Vec::new(),
             last: None,
+            card_offer: None,
             delete_clicked: None,
             folder_before: None,
             notes_before: Vec::new(),

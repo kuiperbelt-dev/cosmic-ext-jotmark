@@ -8,8 +8,9 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::time::SystemTime;
 
-use super::{Engine, Error, Local, MARKER, Report, Result, hash, now};
+use super::{Engine, Error, Local, MARKER, Report, Result, date_of, hash, now};
 use crate::provider::{self, Cond, Entry, Listing, Provider};
 use crate::store::{Conflict, ConflictKind};
 
@@ -99,7 +100,7 @@ impl<P: Provider> Engine<P> {
         let generation = meta_num(self.store.meta("local_gen")?).unwrap_or(0) as u64 + 1;
         {
             let _lock = notes_core::write_lock();
-            self.write_unlocked(MARKER, Marker { id, generation }.text().as_bytes())?;
+            self.write_unlocked(MARKER, Marker { id, generation }.text().as_bytes(), None)?;
         }
         self.store
             .set_meta("local_gen", Some(&generation.to_string()))?;
@@ -151,7 +152,7 @@ impl<P: Provider> Engine<P> {
                     generation: 0,
                 };
                 let _lock = notes_core::write_lock();
-                self.write_unlocked(MARKER, m.text().as_bytes())?;
+                self.write_unlocked(MARKER, m.text().as_bytes(), None)?;
                 m
             }
         };
@@ -322,16 +323,18 @@ impl<P: Provider> Engine<P> {
         p: &str,
         ldata: &[u8],
         local: &Local,
-        remote: &[u8],
-        etag: String,
+        (remote, etag, date): (&[u8], String, Option<SystemTime>),
         listing: &mut Listing,
         report: &mut Report,
     ) -> Result<bool> {
         let copy = self.conflict_name(p, &listing.files)?;
-        if self.write_local_if(&copy, ldata, None)?.is_none() {
+        // The copy holds this computer's text, so it keeps this file's date.
+        let ours = fs::metadata(self.abs(p)).ok();
+        let ours = ours.as_ref().and_then(date_of);
+        if self.write_local_if(&copy, ldata, None, ours)?.is_none() {
             return Ok(false);
         }
-        let Some((size, stamp)) = self.write_local_if(p, remote, Some(&local.hash))? else {
+        let Some((size, stamp)) = self.write_local_if(p, remote, Some(&local.hash), date)? else {
             // Edited meanwhile: the next pass looks again.
             return Ok(true);
         };
@@ -346,6 +349,7 @@ impl<P: Provider> Engine<P> {
             remote: String::from_utf8_lossy(ldata).into_owned(),
             time: now(),
         };
+        self.note_file(p)?;
         self.store.atomically(|s| {
             s.set_base(p, &b)?;
             s.add_conflict(&conflict)

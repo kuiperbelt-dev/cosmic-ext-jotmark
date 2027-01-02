@@ -112,7 +112,7 @@ impl Grid<'_> {
                     Row::Note(rel) => {
                         rel.hash(&mut h);
                         let note = app.vault().note(rel);
-                        note.map(|n| (n.modified, &n.title, &n.preview))
+                        note.map(|n| (n.modified, &n.title, &n.preview, &n.tags))
                             .hash(&mut h);
                         // A mark beside the title takes room from it.
                         let marks = (

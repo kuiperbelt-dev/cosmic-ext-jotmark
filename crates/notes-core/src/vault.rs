@@ -167,10 +167,10 @@ pub fn folder_of(rel: &str) -> &str {
     rel.rsplit_once('/').map_or("", |(f, _)| f)
 }
 
-/// `folder/stem.ext`, or `folder/stem (N).ext` with the first N from 2 up for which `taken` is false.
+/// `folder/stem.ext`, or `folder/stem (N).ext` with the first N from 1 up for which `taken` is false.
 /// `ext` includes its dot and may be empty.
 pub fn unique_name(folder: &str, stem: &str, ext: &str, taken: impl Fn(&str) -> bool) -> String {
-    let mut n = 1;
+    let mut n = 0;
     loop {
         let name = format!("{}{ext}", numbered(stem, n));
         let rel = join_rel(folder, &name);
@@ -181,9 +181,9 @@ pub fn unique_name(folder: &str, stem: &str, ext: &str, taken: impl Fn(&str) -> 
     }
 }
 
-/// The stem of the `n`th file with one name: `Plan`, `Plan (2)`, `Plan (3)`, as COSMIC Files writes it.
+/// The stem of a file whose name `n` others have taken: `Plan`, `Plan (1)`, `Plan (2)`.
 pub(crate) fn numbered(stem: &str, n: usize) -> String {
-    if n == 1 {
+    if n == 0 {
         stem.to_string()
     } else {
         format!("{stem} ({n})")
@@ -243,7 +243,7 @@ fn is_nameless_stem(stem: &str) -> bool {
     is_untitled_stem(stem) || address && !stem.contains(' ')
 }
 
-/// `Untitled`, `Untitled (2)`, and `Untitled 2`, which notes folders hold as well.
+/// `Untitled`, `Untitled (1)`, and `Untitled 2`, which notes folders hold as well.
 fn is_untitled_stem(stem: &str) -> bool {
     let Some(rest) = stem.strip_prefix("Untitled") else {
         return false;
@@ -1195,7 +1195,7 @@ mod tests {
     fn create_picks_unique_untitled_names() {
         let (d, mut v) = sample();
         assert_eq!(v.create("", "").unwrap(), "Untitled.md");
-        assert_eq!(v.create("", "").unwrap(), "Untitled (2).md");
+        assert_eq!(v.create("", "").unwrap(), "Untitled (1).md");
         assert_eq!(
             v.create("New folder/Sub", "x").unwrap(),
             "New folder/Sub/Untitled.md"
@@ -1214,7 +1214,7 @@ mod tests {
         let rel = v.create("", "# Kitchen renovation\n").unwrap();
         assert_eq!(
             v.name_after_title(&rel, false).unwrap().as_deref(),
-            Some("Kitchen renovation (2).md")
+            Some("Kitchen renovation (1).md")
         );
     }
 

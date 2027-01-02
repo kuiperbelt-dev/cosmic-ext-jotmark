@@ -5,9 +5,9 @@
 use cosmic::app::Task;
 use cosmic_ext_log::{debug, error, warning};
 #[cfg(not(test))]
-use notes_sync::secret;
+use google_drive::secret;
 
-use super::{App, Message, SyncMsg, focus_dialog};
+use super::{App, Drawer, Message, SyncMsg, focus_dialog};
 use crate::fl;
 use crate::syncing::{Account, Fail, Remote};
 
@@ -49,6 +49,11 @@ impl App {
         let Some(account) = self.account() else {
             return Task::none();
         };
+        // Google is signed in to in the browser; Settings shows that it is waited for.
+        if account.drive {
+            self.x.drawer = Some(Drawer::Settings);
+            return self.drive_connect();
+        }
         self.x.sign_ins += 1;
         self.s.sign_in = Some(SignIn {
             account,

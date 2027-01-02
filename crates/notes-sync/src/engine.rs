@@ -19,6 +19,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
 
@@ -192,6 +193,27 @@ fn today() -> String {
 /// A hook given the path of a local file just read.
 pub type AfterRead = Box<dyn FnMut(&Path) + Send>;
 
+/// The database's name for [`Provider::state`].
+const REMOTE_STATE: &str = "remote_state";
+/// Followed by a path: [`Provider::file_state`] of a file synced since the state was saved.
+const REMOTE_FILE: &str = "remote_file:";
+/// Followed by a path: when the remote version in the journal was written.
+const REMOTE_DATE: &str = "remote_date:";
+
+/// The file's modification time, taken as now when it lies ahead.
+fn date_of(m: &fs::Metadata) -> Option<SystemTime> {
+    m.modified().ok().map(|t| t.min(SystemTime::now()))
+}
+
+fn restore<P: Provider>(store: &Store, remote: &mut P) {
+    if let Ok(Some(state)) = store.meta(REMOTE_STATE) {
+        remote.restore(&state);
+    }
+    for (path, state) in store.meta_under(REMOTE_FILE).unwrap_or_default() {
+        remote.restore_file(&path, &state);
+    }
+}
+
 pub struct Engine<P: Provider> {
     root: PathBuf,
     pub store: Store,
@@ -208,7 +230,8 @@ pub struct Engine<P: Provider> {
 }
 
 impl<P: Provider> Engine<P> {
-    pub fn new(root: &Path, store: Store, remote: P) -> Engine<P> {
+    pub fn new(root: &Path, store: Store, mut remote: P) -> Engine<P> {
+        restore(&store, &mut remote);
         Engine {
             root: root.to_path_buf(),
             store,
@@ -220,6 +243,12 @@ impl<P: Provider> Engine<P> {
             after_read: None,
             run: RunState::default(),
         }
+    }
+
+    /// Goes on with another connection to the same account, such as one signed in anew.
+    pub fn set_remote(&mut self, mut remote: P) {
+        restore(&self.store, &mut remote);
+        self.remote = remote;
     }
 
     pub fn root(&self) -> &Path {
@@ -310,11 +339,17 @@ impl<P: Provider> Engine<P> {
         self.read_local(rel).map(|b| hash(&b))
     }
 
-    /// Writes a local file through a hidden temporary file, and returns its size and time.
-    fn write_local(&mut self, rel: &str, data: &[u8]) -> Result<(u64, i64)> {
+    /// Writes a local file through a hidden temporary file, and returns its size and stamp. With
+    /// `date`, the file reads as last written then.
+    fn write_local(
+        &mut self,
+        rel: &str,
+        data: &[u8],
+        date: Option<SystemTime>,
+    ) -> Result<(u64, i64)> {
         self.step()?;
         let _lock = notes_core::write_lock();
-        self.write_unlocked(rel, data)
+        self.write_unlocked(rel, data, date)
     }
 
     /// Writes a local file only if it still has the hash `expect` (`None`: no file). The app's
@@ -324,16 +359,22 @@ impl<P: Provider> Engine<P> {
         rel: &str,
         data: &[u8],
         expect: Option<&str>,
+        date: Option<SystemTime>,
     ) -> Result<Option<(u64, i64)>> {
         self.step()?;
         let _lock = notes_core::write_lock();
         if self.local_hash(rel).as_deref() != expect {
             return Ok(None);
         }
-        self.write_unlocked(rel, data).map(Some)
+        self.write_unlocked(rel, data, date).map(Some)
     }
 
-    fn write_unlocked(&self, rel: &str, data: &[u8]) -> Result<(u64, i64)> {
+    fn write_unlocked(
+        &self,
+        rel: &str,
+        data: &[u8],
+        date: Option<SystemTime>,
+    ) -> Result<(u64, i64)> {
         let path = self.abs(rel);
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
@@ -344,6 +385,13 @@ impl<P: Provider> Engine<P> {
             .unwrap_or_default();
         let tmp = path.with_file_name(format!(".{name}.sync"));
         fs::write(&tmp, data)?;
+        // Set before the rename, so that the file never shows another date. A date that cannot
+        // be set is no reason to fail: the file then reads as written now.
+        if let Some(t) = date
+            && let Ok(f) = fs::File::options().write(true).open(&tmp)
+        {
+            let _ = f.set_modified(t.min(SystemTime::now()));
+        }
         fs::File::open(&tmp)?.sync_all()?;
         fs::rename(&tmp, &path).inspect_err(|_| {
             let _ = fs::remove_file(&tmp);
@@ -362,8 +410,19 @@ impl<P: Provider> Engine<P> {
         }
     }
 
+    /// Keeps what the service knows of `path`. Called before a base is written: a run that never
+    /// ends must not leave a base whose file the service cannot be asked about.
+    fn note_file(&self, path: &str) -> Result<()> {
+        if let Some(state) = self.remote.file_state(path) {
+            self.store
+                .set_meta(&format!("{REMOTE_FILE}{path}"), Some(&state))?;
+        }
+        Ok(())
+    }
+
     fn set_base(&mut self, path: &str, b: &Base) -> Result<()> {
         self.step()?;
+        self.note_file(path)?;
         self.store.set_base(path, b)?;
         Ok(())
     }
@@ -447,6 +506,13 @@ impl<P: Provider> Engine<P> {
         };
         let r = self.sync_locked();
         self.allowed = None;
+        // A test stop stands for a crash, which saves nothing more.
+        if !matches!(r, Err(Error::Stopped))
+            && let Some(state) = self.remote.state()
+        {
+            self.store.set_meta(REMOTE_STATE, Some(&state))?;
+            self.store.clear_meta_under(REMOTE_FILE)?;
+        }
         r
     }
 
@@ -511,15 +577,18 @@ impl<P: Provider> Engine<P> {
                 Some(copy) => {
                     // A conflict: keep the remote version in the copy, then record the remote as base so
                     // the local text goes up next.
+                    let date_key = format!("{REMOTE_DATE}{}", j.path);
+                    let date = self.store.meta(&date_key)?;
+                    let date = date.as_deref().and_then(provider::parse_time);
                     let copy = match self.local_hash(copy) {
                         None => {
-                            self.write_local(copy, &j.remote)?;
+                            self.write_local(copy, &j.remote, date)?;
                             copy.clone()
                         }
                         Some(h) if h == hash(&j.remote) => copy.clone(),
                         Some(_) => {
                             let c = self.conflict_name(&j.path, &BTreeMap::new())?;
-                            self.write_local(&c, &j.remote)?;
+                            self.write_local(&c, &j.remote, date)?;
                             c
                         }
                     };
@@ -544,6 +613,7 @@ impl<P: Provider> Engine<P> {
                         })?;
                         s.end(&path)
                     })?;
+                    self.store.set_meta(&date_key, None)?;
                     report.conflicts.push(j.path.clone());
                 }
                 None if local_hash.as_deref() == Some(j.result_hash.as_str()) => {
@@ -637,6 +707,8 @@ impl<P: Provider> Engine<P> {
                         ..b.clone()
                     };
                     self.step()?;
+                    self.note_file(&p)?;
+                    self.note_file(&q)?;
                     let (from, to) = (p.clone(), q.clone());
                     self.store.atomically(|s| {
                         s.remove_base(&from)?;
@@ -717,6 +789,8 @@ impl<P: Provider> Engine<P> {
             (local.size, 0)
         };
         self.step()?;
+        self.note_file(&m.base)?;
+        self.note_file(&m.there)?;
         self.store.atomically(|s| {
             s.remove_base(&m.base)?;
             s.set_base(&m.there, &b)?;
@@ -910,7 +984,7 @@ impl<P: Provider> Engine<P> {
         }
         self.step()?;
         self.before_remote_write()?;
-        match self.remote.put(p, &data, &cond) {
+        match self.remote.put_dated(p, &data, &cond, date_of(&m)) {
             Ok(etag) => {
                 let b = self.base_of(p, &data, etag.clone(), m.len(), stamp_of(&m));
                 self.set_base(p, &b)?;
@@ -952,7 +1026,7 @@ impl<P: Provider> Engine<P> {
         report: &mut Report,
         relist: &mut bool,
     ) -> Result<bool> {
-        let (data, etag) = match self.remote.get(p) {
+        let (data, etag, date) = match self.remote.get_dated(p) {
             Ok(v) => v,
             Err(provider::Error::NotFound) => {
                 listing.files.remove(p);
@@ -964,7 +1038,7 @@ impl<P: Provider> Engine<P> {
             self.changed_there(p, report, relist);
             return Ok(false);
         };
-        let Some((size, mtime)) = self.write_local_if(p, &data, expect)? else {
+        let Some((size, mtime)) = self.write_local_if(p, &data, expect, date)? else {
             return Ok(false);
         };
         let b = self.base_of(p, &data, etag.clone(), size, mtime);
@@ -991,7 +1065,7 @@ impl<P: Provider> Engine<P> {
         report: &mut Report,
         relist: &mut bool,
     ) -> Result<bool> {
-        let (remote, etag) = match self.remote.get(p) {
+        let (remote, etag, date) = match self.remote.get_dated(p) {
             Ok(v) => v,
             Err(provider::Error::NotFound) => {
                 *relist = true;
@@ -1037,11 +1111,16 @@ impl<P: Provider> Engine<P> {
             }
         }
         if base.is_none() && self.store.meta("prefer")?.as_deref() == Some("server") {
-            return self.keep_server_text(p, &ldata, local, &remote, etag, listing, report);
+            let server = (remote.as_slice(), etag, date);
+            return self.keep_server_text(p, &ldata, local, server, listing, report);
         }
         // Keep both: the remote version goes to a conflict copy, the local one stays and goes up.
         let copy = self.conflict_name(p, &listing.files)?;
         self.step()?;
+        self.store.set_meta(
+            &format!("{REMOTE_DATE}{p}"),
+            date.map(provider::rfc3339).as_deref(),
+        )?;
         self.store.begin(&Journal {
             path: p.to_string(),
             local_hash: local.hash.clone(),
@@ -1083,8 +1162,9 @@ impl<P: Provider> Engine<P> {
             result_hash: hash(result.as_bytes()),
             copy: None,
         })?;
+        let written = Some(SystemTime::now());
         let Some((size, mtime)) =
-            self.write_local_if(p, result.as_bytes(), Some(&hash(local.as_bytes())))?
+            self.write_local_if(p, result.as_bytes(), Some(&hash(local.as_bytes())), None)?
         else {
             // Edited meanwhile: drop the step, the next pass merges again.
             self.store.end(p)?;
@@ -1092,10 +1172,12 @@ impl<P: Provider> Engine<P> {
         };
         self.step()?;
         self.before_remote_write()?;
-        let new_etag = match self
-            .remote
-            .put(p, result.as_bytes(), &Cond::Match(etag.to_string()))
-        {
+        let new_etag = match self.remote.put_dated(
+            p,
+            result.as_bytes(),
+            &Cond::Match(etag.to_string()),
+            written,
+        ) {
             Ok(e) => e,
             Err(provider::Error::Changed) => {
                 // The journal makes the next pass treat the remote version as the base.
@@ -1115,6 +1197,7 @@ impl<P: Provider> Engine<P> {
             result: result.clone(),
         };
         self.step()?;
+        self.note_file(p)?;
         self.store.atomically(|s| {
             s.set_base(p, &b)?;
             s.add_merge(&rec)?;

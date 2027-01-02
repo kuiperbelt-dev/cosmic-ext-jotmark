@@ -132,15 +132,15 @@ fn moving_a_note_numbers_a_taken_name_and_keeps_links_and_pictures() {
         ("Index.md", "[[Home/Plan]] [[Work/Plan]]\n"),
     ]);
     let r = v.move_note("Home/Plan.md", "Work").unwrap();
-    assert_eq!(r.new, "Work/Plan (2).md");
+    assert_eq!(r.new, "Work/Plan (1).md");
     assert_eq!(read(d.path(), "Work/Plan.md"), "work\n");
     assert_eq!(
-        read(d.path(), "Work/Plan (2).md"),
+        read(d.path(), "Work/Plan (1).md"),
         "# Home plan\n![[Home/img/p.png]] ![[x]]\n\n![[Home/img/p.png]]\n![c](Home/img/p.png)\n"
     );
     assert_eq!(
         read(d.path(), "Index.md"),
-        "[[Work/Plan (2)]] [[Work/Plan]]\n"
+        "[[Work/Plan (1)]] [[Work/Plan]]\n"
     );
     assert!(d.path().join("Home/img/p.png").exists());
     v.undo_rename(&r).unwrap();

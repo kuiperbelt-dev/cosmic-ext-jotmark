@@ -446,7 +446,12 @@ fn handle(ctx: &Ctx, req: &Req) -> Reply {
                 } else {
                     e
                 };
-                (200, vec![("ETag".into(), e)], data)
+                let modified = fs::metadata(&path).and_then(|m| m.modified()).unwrap();
+                let headers = vec![
+                    ("ETag".into(), e),
+                    ("Last-Modified".into(), http_date(modified)),
+                ];
+                (200, headers, data)
             }
             _ => plain(404),
         },
@@ -469,6 +474,11 @@ fn handle(ctx: &Ctx, req: &Req) -> Reply {
             }
             let tmp = path.with_file_name(format!(".dav-{}", std::process::id()));
             fs::write(&tmp, &req.body).unwrap();
+            if let Some(s) = req.headers.get("x-oc-mtime") {
+                let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(s.parse().unwrap());
+                let f = fs::File::options().write(true).open(&tmp).unwrap();
+                f.set_modified(t).unwrap();
+            }
             fs::rename(&tmp, &path).unwrap();
             let status = if current.is_some() { 204 } else { 201 };
             (

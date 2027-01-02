@@ -75,6 +75,6 @@ fn a_dropped_note_moves_and_one_of_the_same_name_is_kept() {
         FolderMsg::Drop("Garden".into(), Some(NoteDrag("Home/Kitchen.md".into()))),
     );
     assert_eq!(read(&dir, "Garden/Kitchen.md"), "other\n");
-    assert!(read(&dir, "Garden/Kitchen (2).md").contains("# Kitchen"));
+    assert!(read(&dir, "Garden/Kitchen (1).md").contains("# Kitchen"));
     assert!(!exists(&dir, "Home/Kitchen.md"));
 }

@@ -4,18 +4,65 @@
 
 use cosmic_ext_log::{debug, info, warning};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use google_drive::Urls;
+use notes_sync::drive::Drive;
 use notes_sync::engine::{self, Engine};
 use notes_sync::merge::{Merge, Pick, merge3};
 use notes_sync::provider::{self, Provider};
 use notes_sync::webdav::WebDav;
 use notes_sync::{Conflict, ConflictKind};
 
-/// A WebDAV account and the local folder it syncs.
+/// What Jotmark asks Google for: the files it made, and no others.
+pub const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
+/// The folder in My Drive.
+const DRIVE_FOLDER: &str = "Jotmark";
+/// The name of Google Drive in the window and the keyring.
+pub const DRIVE_NAME: &str = "Google Drive";
+
+/// Google's client of this build and where its services are; `None` in a build without one.
+pub type Google = (google_signin::Config, Urls);
+
+pub fn google() -> Option<Google> {
+    #[allow(unused_mut)]
+    let mut google = (google_signin::Config::from_build().ok()?, Urls::default());
+    // Only a debug build can be sent elsewhere, and only to this computer.
+    #[cfg(debug_assertions)]
+    if let Ok(base) = std::env::var("JOTMARK_TEST_GOOGLE")
+        && base.starts_with("http://127.0.0.1:")
+    {
+        google.0.token_url = format!("{base}/token");
+        google.1 = Urls {
+            api: format!("{base}/api"),
+            upload: format!("{base}/upload"),
+        };
+    }
+    Some(google)
+}
+
+/// The Drive of the account signed in with `token`.
+pub fn drive_remote((config, urls): Google, token: &str) -> Remote {
+    let session = google_signin::Session::new(config, token);
+    Box::new(Drive::new(session, urls, DRIVE_FOLDER, None))
+}
+
+/// A token on its way to the keyring. Its `Debug` text holds nothing of it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret")
+    }
+}
+
+/// An account and the local folder it syncs: a WebDAV folder, or Google Drive.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
+    /// Google Drive; `url` and `user` are then empty.
+    pub drive: bool,
     pub url: String,
     pub user: String,
     pub vault: PathBuf,
@@ -38,6 +85,9 @@ pub fn data_dir() -> PathBuf {
 impl Account {
     /// A stable id from the server folder and user, used for the keyring entry.
     pub fn id(&self) -> String {
+        if self.drive {
+            return "google-drive".into();
+        }
         let h =
             engine::hash(format!("{}\n{}", self.url.trim_end_matches('/'), self.user).as_bytes());
         format!("webdav-{}", &h[..12])
@@ -46,7 +96,7 @@ impl Account {
     /// The database for this server folder, user and local folder. Another local folder, even
     /// with the same account, gets a database of its own.
     pub fn db_path(&self) -> PathBuf {
-        let vault = std::fs::canonicalize(&self.vault).unwrap_or_else(|_| self.vault.clone());
+        let vault = resolved(&self.vault, 0);
         let h = engine::hash(
             format!(
                 "{}\n{}\n{}",
@@ -68,6 +118,9 @@ impl Account {
 
     /// Server and folder, for the settings row: `files.example.test · /notes/work`.
     pub fn label(&self) -> String {
+        if self.drive {
+            return DRIVE_NAME.into();
+        }
         let rest = self
             .url
             .split_once("://")
@@ -95,6 +148,25 @@ impl Account {
     }
 }
 
+/// `path` without symlinks, also when it is not there, as on a drive that is not connected: its
+/// database has the same name as while it was.
+fn resolved(path: &Path, depth: u8) -> PathBuf {
+    if let Ok(p) = std::fs::canonicalize(path) {
+        return p;
+    }
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return path.to_path_buf();
+    };
+    // Links that lead in a circle end here.
+    if depth == 64 {
+        return path.to_path_buf();
+    }
+    match std::fs::read_link(path) {
+        Ok(to) => resolved(&parent.join(to), depth + 1),
+        Err(_) => resolved(parent, depth + 1).join(name),
+    }
+}
+
 pub type Remote = Box<dyn Provider + Send>;
 pub type Shared = Arc<Mutex<Engine<Remote>>>;
 
@@ -102,6 +174,8 @@ pub type Shared = Arc<Mutex<Engine<Remote>>>;
 pub enum Fail {
     Offline,
     SignIn,
+    /// The account's storage is full.
+    Full,
     /// The run would delete more than the guard allows; it waits for the user.
     Deletions(engine::Deletions),
     /// The folder holds no notes and is not the one synced before.
@@ -134,6 +208,7 @@ impl Fail {
         match e {
             engine::Error::Remote(provider::Error::Offline(_)) => Fail::Offline,
             engine::Error::Remote(provider::Error::Auth) => Fail::SignIn,
+            engine::Error::Remote(provider::Error::Full) => Fail::Full,
             engine::Error::Deletions(d) => Fail::Deletions(d.clone()),
             engine::Error::VaultEmpty => Fail::VaultEmpty,
             engine::Error::ServerChanged => Fail::ServerChanged,
@@ -148,6 +223,7 @@ impl Fail {
         match self {
             Fail::Offline => "offline",
             Fail::SignIn => "sign-in refused",
+            Fail::Full => "the storage is full",
             Fail::Deletions(_) => "deletions wait for a yes",
             Fail::VaultEmpty => "the folder is empty",
             Fail::ServerChanged => "the server folder went back or was replaced",
@@ -182,6 +258,7 @@ pub enum Status {
     Synced(i64),
     Offline,
     SignIn,
+    Full,
     /// Stopped until the user answers a question.
     Paused,
     Failed,
@@ -212,6 +289,8 @@ pub struct Outcome {
     /// Files the run moved on either side, from and to.
     pub moved: Vec<(String, String)>,
     pub time: i64,
+    /// The sign-in's secret after the run, where the service has one that can change.
+    pub secret: Option<Secret>,
 }
 
 /// The state shown without the network: waiting changes, conflicts, merges not edited since.
@@ -243,6 +322,7 @@ pub fn snapshot<P: Provider>(e: &Engine<P>) -> Outcome {
         failed: Vec::new(),
         moved: Vec::new(),
         time: chrono::Utc::now().timestamp(),
+        secret: None,
     }
 }
 
@@ -251,6 +331,7 @@ pub fn run<P: Provider>(e: &mut Engine<P>) -> Outcome {
     let started = std::time::Instant::now();
     let result = e.sync();
     let mut out = snapshot(e);
+    out.secret = e.remote.secret().map(Secret);
     match result {
         Ok(r) => {
             out.changed = r.uploaded.len()

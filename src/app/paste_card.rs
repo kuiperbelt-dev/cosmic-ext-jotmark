@@ -2,6 +2,7 @@
 //! copied spreadsheet cell. "Paste as Card" goes by what the apps declare. An ordinary paste asks another app only
 //! for a type that points at a thing that exists already, so that it never makes one.
 
+use cosmic_ext_parts::transfer::paths_of_uri_list;
 use std::borrow::Cow;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,6 @@ use cosmic::widget::toaster::Toast;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_encode};
 use scrap_core::{Card, Client, Fault, Formats, Link, same_type};
 
-use super::images::paths_of_uri_list;
 use super::scrap::{ScrapMsg, client, msg};
 use super::{App, Message};
 use crate::clip_read::Found;
@@ -81,6 +81,35 @@ impl<const ASKED: bool> TryFrom<(Vec<u8>, String)> for Foreign<ASKED> {
     }
 }
 
+/// The mark of copied cells: a text document offers the same link type for copied words, and no table format.
+struct Cells;
+
+impl AllowedMimeTypes for Cells {
+    fn allowed() -> Cow<'static, [String]> {
+        Cow::Owned(vec!["application/x-openoffice-sylk;*".into()])
+    }
+}
+
+impl TryFrom<(Vec<u8>, String)> for Cells {
+    type Error = ();
+
+    fn try_from(_: (Vec<u8>, String)) -> Result<Self, ()> {
+        Ok(Cells)
+    }
+}
+
+/// What to offer a card of after an ordinary paste: copied cells that an app accepts.
+pub(super) fn read_cells_offer() -> cosmic::iced::Task<Found<Offer>> {
+    if Foreign::<false>::allowed().is_empty() {
+        return cosmic::iced::Task::done(Ok(None));
+    }
+    crate::clip_read::read_data::<Cells>().then(|cells| match cells {
+        Ok(Some(Cells)) => read_offer(false),
+        Ok(None) => cosmic::iced::Task::done(Ok(None)),
+        Err(slow) => cosmic::iced::Task::done(Err(slow)),
+    })
+}
+
 /// What the clipboard has for another app to make a card of.
 #[derive(Clone, Debug)]
 pub struct Offer {
@@ -88,13 +117,6 @@ pub struct Offer {
     pub formats: Formats,
     /// The plain text of the same clipboard.
     pub text: String,
-}
-
-/// Plain text that is one value, as one copied cell is: one line with no tab.
-pub fn one_value(text: &str) -> bool {
-    let text = text.strip_suffix('\n').unwrap_or(text);
-    let text = text.strip_suffix('\r').unwrap_or(text);
-    !text.trim().is_empty() && !text.contains(['\n', '\r', '\t'])
 }
 
 /// Reads what the clipboard offers to an accepting app, if anything. `asked` is for "Paste as Card".
@@ -156,7 +178,7 @@ const FILES: [(&str, &str); 8] = [
     ("midi", "audio/midi"),
 ];
 
-fn uri_of(path: &Path) -> String {
+pub(crate) fn uri_of(path: &Path) -> String {
     const PLAIN: &AsciiSet = &NON_ALPHANUMERIC
         .remove(b'/')
         .remove(b'.')
@@ -164,7 +186,7 @@ fn uri_of(path: &Path) -> String {
         .remove(b'_')
         .remove(b'~');
     let path = percent_encode(path.as_os_str().as_bytes(), PLAIN);
-    format!("file://{path}\r\n")
+    format!("file://{path}")
 }
 
 /// The list of copied files, as a file manager offers it.
@@ -192,14 +214,17 @@ fn file_offer(list: Vec<u8>) -> Option<Offer> {
 }
 
 /// What to ask of which app for a card of this file.
-fn offer_for(path: &Path) -> Option<Offer> {
+pub(super) fn offer_for(path: &Path) -> Option<Offer> {
     let ending = path.extension()?.to_str()?;
     let (_, kind) = FILES.iter().find(|(e, _)| ending.eq_ignore_ascii_case(e))?;
     let accepted = ACCEPTED.read().unwrap_or_else(|e| e.into_inner());
     let (_, app) = accepted.iter().find(|(k, _)| same_type(k, kind))?;
     Some(Offer {
         app: app.clone(),
-        formats: Formats::from([("text/uri-list".into(), uri_of(path).into_bytes())]),
+        formats: Formats::from([(
+            "text/uri-list".into(),
+            format!("{}\r\n", uri_of(path)).into_bytes(),
+        )]),
         text: path.to_string_lossy().into_owned(),
     })
 }

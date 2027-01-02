@@ -1,5 +1,31 @@
 # Jotmark changelog
 
+## 0.3.0 (2027-01-01)
+
+- Save a note from another program or a terminal with `cosmic-ext-jotmark add`, without opening a window.
+- Drag a picture from your web browser, or text from any app, onto a note to put it in. Drop it on the cards or the list to start a new note with it.
+- The place that takes a drop is marked while you drag.
+- Paste takes what a drop takes: files copied in your file manager and pictures copied with their names now paste
+  too. With no note open, paste starts a new note. The empty page beside the notes takes a drop as well.
+- Drag a note from the list or the cards into another app to put its text there.
+- Drag a picture out of a note into another app, such as Previewer or your file manager. The note keeps it. A small copy of it follows the pointer.
+- A card shows its picture right after you paste it, and follows a picture that is replaced or arrives later by sync.
+- The sync sign turns while a sync runs.
+- Notes keep their date when they are synced to another computer.
+- Double-click a picture in a note to open it in Previewer, or in your picture app when Previewer is not installed.
+- Sync your notes with Google Drive: pick it in **Settings > Sync**, then **Connect**. Jotmark sees only the files
+  it made there.
+- A **⋯** button on a card opens its menu, the one a right click opens: pin, rename, move, delete and color a note
+  without opening it.
+- Change a note's tags from that menu with **Tags…**: switch the tags you use on and off, or add a new one.
+- Recently deleted has the same trash can sign as Delete.
+- A new color, tag or pin leaves a note's date and its place among the newest as they were.
+- Paste with nothing on the clipboard says "Nothing to paste".
+- Notes can be found from a desktop search that asks apps for matches, also while Jotmark is closed. A result opens
+  its note. The other version of a note in **Conflicts** is not among them.
+- A file whose name is taken, and a second new note, get (1), then (2), instead of starting at (2). Files you
+  already have keep their names.
+
 ## 0.2.0 (2026-12-30)
 
 - Give a note a color: right-click it, or use the round button above the note. There are eight colors, and room for

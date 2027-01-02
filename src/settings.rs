@@ -12,6 +12,8 @@ pub struct Config {
     pub sync_url: String,
     pub sync_user: String,
     pub sync_vault: String,
+    /// The account of `sync_vault` is Google Drive, and there is no address or user name.
+    pub sync_drive: bool,
     /// `~/Notes` has been there once, so it is not made again when it is gone.
     pub default_made: bool,
     /// The offer to bind the Quick Note key has been answered.
@@ -35,6 +37,7 @@ impl Default for Config {
             sync_url: String::new(),
             sync_user: String::new(),
             sync_vault: String::new(),
+            sync_drive: false,
             default_made: false,
             quick_note_key_answered: false,
             quick_folders: Default::default(),
@@ -96,9 +99,17 @@ impl Config {
 impl Config {
     /// The sync account, when one is set up.
     pub fn account(&self) -> Option<crate::syncing::Account> {
-        (!self.sync_url.is_empty()).then(|| crate::syncing::Account {
+        // An address wins over `sync_drive`, so that an earlier version that set up a server
+        // beside it is taken at its word.
+        let drive = self.sync_url.is_empty();
+        (!drive || self.sync_drive).then(|| crate::syncing::Account {
+            drive,
             url: self.sync_url.clone(),
-            user: self.sync_user.clone(),
+            user: if drive {
+                String::new()
+            } else {
+                self.sync_user.clone()
+            },
             vault: std::path::PathBuf::from(&self.sync_vault),
         })
     }

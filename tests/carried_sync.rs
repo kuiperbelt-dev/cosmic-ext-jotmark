@@ -71,6 +71,7 @@ fn the_first_sync_after_the_update_changes_nothing_on_either_side() {
     }
     let server = DavServer::start(&served, "kit", "app-pass-1");
     let account = Account {
+        drive: false,
         url: server.url(),
         user: "kit".into(),
         vault: vault.clone(),

@@ -1,4 +1,4 @@
-.TH COSMIC-EXT-JOTMARK 1 "2026-12-30" "Jotmark 0.2.0"
+.TH COSMIC-EXT-JOTMARK 1 "2026-12-30" "Jotmark 0.3.0"
 .SH NAME
 cosmic-ext-jotmark \- notes app that keeps Markdown files, for the COSMIC desktop
 .SH SYNOPSIS
@@ -8,6 +8,9 @@ cosmic-ext-jotmark \- notes app that keeps Markdown files, for the COSMIC deskto
 .B cosmic-ext-jotmark
 [\fB\-\-vault\fR \fIFOLDER\fR] \fBquick\-note\fR
 .br
+.B cosmic-ext-jotmark
+[\fB\-\-vault\fR \fIFOLDER\fR] \fBadd\fR [\fITEXT\fR...]
+.br
 .B cosmic-ext-jotmark keys
 \fBinstall\fR [\fB\-\-replace\fR] | \fBremove\fR | \fBstatus\fR
 .br
@@ -15,14 +18,18 @@ cosmic-ext-jotmark \- notes app that keeps Markdown files, for the COSMIC deskto
 \fB\-\-version\fR | \fB\-\-help\fR
 .SH DESCRIPTION
 Shows and edits the Markdown files of a folder (an Obsidian-compatible vault). The folder is the one
-chosen in Settings, or \fINotes\fR in the Documents folder, made on first start. It can be synced with a WebDAV folder while
-the window is open.
+chosen in Settings, or \fINotes\fR in the Documents folder, made on first start. It can be synced with Google Drive or a WebDAV
+folder while the window is open.
 .TP
 \fB\-\-vault\fR \fIFOLDER\fR
 Open another folder for this run.
 .TP
 .B quick\-note
 Open a small window whose text is saved into the \fIQuick Notes\fR folder when it closes. Empty text saves nothing.
+.TP
+\fBadd\fR [\fITEXT\fR...]
+Save the words, or else the text on standard input, as a new note in the \fIQuick Notes\fR folder, with no
+window, and print its path. Empty text, or a note that cannot be written, ends with status 1.
 .TP
 .B keys install
 Bind Super+Alt+N to Quick Note in COSMIC's custom shortcuts. A key in use is left alone unless

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use crate::provider::{Cond, Entry, Error, Listing, Provider, Result};
 
@@ -9,6 +10,8 @@ use crate::provider::{Cond, Entry, Error, Listing, Provider, Result};
 struct Inner {
     files: BTreeMap<String, (Vec<u8>, u64)>,
     next: u64,
+    /// When each file was last written, for those a sender dated.
+    dates: BTreeMap<String, SystemTime>,
     offline: bool,
     signed_out: bool,
     /// Calls that fail as if the network dropped, counted down by every call.
@@ -106,6 +109,7 @@ impl MemoryRemote {
         g.next += 1;
         let n = g.next;
         g.files.insert(path.into(), (data.to_vec(), n));
+        g.dates.remove(path);
     }
 
     pub fn remove(&self, path: &str) {
@@ -205,6 +209,22 @@ impl Provider for MemoryRemote {
     }
 
     fn put(&mut self, path: &str, data: &[u8], cond: &Cond) -> Result<String> {
+        self.put_dated(path, data, cond, None)
+    }
+
+    fn get_dated(&mut self, path: &str) -> Result<(Vec<u8>, String, Option<SystemTime>)> {
+        let (data, etag) = self.get(path)?;
+        let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        Ok((data, etag, g.dates.get(path).copied()))
+    }
+
+    fn put_dated(
+        &mut self,
+        path: &str,
+        data: &[u8],
+        cond: &Cond,
+        modified: Option<SystemTime>,
+    ) -> Result<String> {
         self.with(|g| {
             if let Some(e) = g.refused.get(path) {
                 return Err(e.clone());
@@ -213,6 +233,10 @@ impl Provider for MemoryRemote {
             g.next += 1;
             let n = g.next;
             g.files.insert(path.into(), (data.to_vec(), n));
+            match modified {
+                Some(t) => g.dates.insert(path.into(), t),
+                None => g.dates.remove(path),
+            };
             Ok(etag(n))
         })
     }
@@ -237,6 +261,9 @@ impl Provider for MemoryRemote {
             g.next += 1;
             let n = g.next;
             g.files.insert(to.into(), (d, n));
+            if let Some(t) = g.dates.remove(from) {
+                g.dates.insert(to.into(), t);
+            }
             Ok(etag(n))
         })
     }

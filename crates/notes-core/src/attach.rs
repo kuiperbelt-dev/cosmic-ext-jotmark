@@ -106,7 +106,7 @@ impl Vault {
         }
         let ext = clean_ext(ext);
         let stem = crate::vault::file_stem_for(stem);
-        let mut n = 1;
+        let mut n = 0;
         loop {
             let name = format!("{}.{ext}", crate::vault::numbered(&stem, n));
             let rel = join_rel(&folder, &name);
@@ -217,13 +217,13 @@ mod tests {
         let b = v
             .add_attachment_named("Home/Kitchen.md", "Pasted image 1", b"BBB", ".png")
             .unwrap();
-        assert_eq!(b.name, "Pasted image 1 (2).png");
+        assert_eq!(b.name, "Pasted image 1 (1).png");
         assert_eq!(
             fs::read(d.path().join("pics/Pasted image 1.png")).unwrap(),
             b"AAA"
         );
         assert_eq!(
-            fs::read(d.path().join("pics/Pasted image 1 (2).png")).unwrap(),
+            fs::read(d.path().join("pics/Pasted image 1 (1).png")).unwrap(),
             b"BBB"
         );
     }

@@ -20,7 +20,7 @@ impl<P: Provider> Engine<P> {
             return Ok(None);
         }
         let copy = self.conflict_name(path, &BTreeMap::new())?;
-        self.write_local(&copy, rec.remote.as_bytes())?;
+        self.write_local(&copy, rec.remote.as_bytes(), None)?;
         self.store.add_conflict(&Conflict {
             path: path.to_string(),
             kind: ConflictKind::Edited,
@@ -30,7 +30,7 @@ impl<P: Provider> Engine<P> {
             remote: rec.remote.clone(),
             time: now(),
         })?;
-        self.write_local(path, rec.local.as_bytes())?;
+        self.write_local(path, rec.local.as_bytes(), None)?;
         Ok(Some(copy))
     }
 
@@ -53,7 +53,10 @@ impl<P: Provider> Engine<P> {
                 None if seen == hash(b"") => None,
                 None => return Err(Error::Edited),
             };
-            if self.write_local_if(path, t.as_bytes(), expect)?.is_none() {
+            if self
+                .write_local_if(path, t.as_bytes(), expect, None)?
+                .is_none()
+            {
                 return Err(Error::Edited);
             }
         }
@@ -91,11 +94,11 @@ impl<P: Provider> Engine<P> {
             if self.abs(copy).exists() {
                 return Err(Error::Edited);
             }
-            self.write_local(copy, conflict.remote.as_bytes())?;
+            self.write_local(copy, conflict.remote.as_bytes(), None)?;
         }
         let expect = hash(settled.as_bytes());
         if self
-            .write_local_if(path, before.as_bytes(), Some(&expect))?
+            .write_local_if(path, before.as_bytes(), Some(&expect), None)?
             .is_none()
         {
             return Err(Error::Edited);

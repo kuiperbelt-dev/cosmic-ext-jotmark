@@ -4,13 +4,13 @@
 use cosmic::iced::{Alignment, Length};
 use cosmic::widget::{self, button, column, container, icon, row, text};
 use cosmic::{Element, theme};
-use cosmic_ext_parts::empty;
+use cosmic_ext_parts::{empty, motion};
 use notes_sync::ConflictKind;
 use notes_sync::merge::Piece;
 
-use crate::app::{App, Message, SaveState, Stop, SyncMsg, starts_on};
+use crate::app::{App, Message, SaveState, Stop, SyncMsg, SyncWith, starts_on};
 use crate::fl;
-use crate::syncing::Status;
+use crate::syncing::{DRIVE_NAME, Status};
 use crate::view::{list_item, muted, one_line, row_button};
 
 fn local_time(unix: i64, h24: bool) -> String {
@@ -19,20 +19,26 @@ fn local_time(unix: i64, h24: bool) -> String {
         .unwrap_or_default()
 }
 
+/// Two arrows in a circle: syncing, or waiting to.
+const ARROWS: &str = "emblem-synchronizing-symbolic";
+
+/// The icon of a state. The arrows turn while a sync runs.
+fn state_icon<'a>(app: &App, name: &'static str) -> Element<'a, Message> {
+    let turns = app.s.status == Some(Status::Syncing) && name == ARROWS;
+    motion::turning(icon::from_name(name).size(14).handle(), 14, turns)
+}
+
 /// Icon and words for the account's state, or `None` without an account.
 pub fn status(app: &App) -> Option<(&'static str, String)> {
     let st = app.s.status.as_ref()?;
     let waiting = app.s.pending.len();
     Some(match st {
-        Status::Syncing => ("emblem-synchronizing-symbolic", fl!("sync-syncing")),
+        Status::Syncing => (ARROWS, fl!("sync-syncing")),
         Status::Synced(_) if !app.s.failed.is_empty() => (
             "dialog-warning-symbolic",
             fl!("sync-not-synced", count = app.s.failed.len()),
         ),
-        Status::Synced(_) if waiting > 0 => (
-            "emblem-synchronizing-symbolic",
-            fl!("sync-waiting", count = waiting),
-        ),
+        Status::Synced(_) if waiting > 0 => (ARROWS, fl!("sync-waiting", count = waiting)),
         Status::Synced(_) => ("emblem-ok-symbolic", fl!("sync-synced")),
         Status::Offline if waiting > 0 => (
             "network-disconnected-symbolic",
@@ -44,9 +50,22 @@ pub fn status(app: &App) -> Option<(&'static str, String)> {
         ),
         Status::Offline => ("network-disconnected-symbolic", fl!("sync-offline")),
         Status::SignIn => ("dialog-warning-symbolic", fl!("sync-sign-in")),
+        Status::Full => (
+            "dialog-warning-symbolic",
+            fl!("sync-server-full", service = service(app)),
+        ),
         Status::Paused => ("dialog-warning-symbolic", fl!("sync-paused")),
         Status::Failed => ("dialog-warning-symbolic", fl!("sync-failed")),
     })
+}
+
+/// Which wording a text takes: the folder's account is Google Drive or a server.
+fn service(app: &App) -> &'static str {
+    if app.account().is_some_and(|a| a.drive) {
+        "drive"
+    } else {
+        "server"
+    }
 }
 
 /// How many paths the deletion question lists before "and N more".
@@ -136,7 +155,10 @@ pub fn ask_dialog(app: &App) -> Option<Element<'_, Message>> {
         }
         Some(stop @ (Stop::ServerChanged | Stop::VaultRestored)) => {
             let (title, body) = if stop == Stop::ServerChanged {
-                (fl!("ask-server-title"), fl!("ask-server-body"))
+                (
+                    fl!("ask-server-title", service = service(app)),
+                    fl!("ask-server-body"),
+                )
             } else {
                 (fl!("ask-restored-title"), fl!("ask-restored-body"))
             };
@@ -162,7 +184,7 @@ pub fn ask_dialog(app: &App) -> Option<Element<'_, Message>> {
     let sp = theme::spacing();
     let mut body = column::with_capacity(4).spacing(sp.space_xs);
     for (head, paths) in [
-        (fl!("ask-delete-remote"), &d.remote),
+        (fl!("ask-delete-remote", service = service(app)), &d.remote),
         (fl!("ask-delete-local"), &d.local),
     ] {
         if paths.is_empty() {
@@ -229,7 +251,7 @@ pub fn state_line(app: &App) -> Element<'_, Message> {
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
         .padding([0, sp.space_xs])
-        .push(icon::from_name(icon_name).size(14))
+        .push(state_icon(app, icon_name))
         .push(words.width(Length::Fill));
     match app.s.status {
         Some(Status::SignIn) => column::with_capacity(2)
@@ -263,10 +285,18 @@ pub fn settings_section(app: &App) -> Element<'_, Message> {
         };
         let who = column::with_capacity(2)
             .width(Length::Fill)
-            .push(text::body(fl!("webdav")))
+            .push(text::body(if acct.drive {
+                DRIVE_NAME.to_string()
+            } else {
+                fl!("webdav")
+            }))
             .push(
-                text::caption(format!("{} · {}", acct.user, acct.label()))
-                    .class(theme::Text::Custom(muted)),
+                text::caption(if acct.drive {
+                    fl!("drive-only-own")
+                } else {
+                    format!("{} · {}", acct.user, acct.label())
+                })
+                .class(theme::Text::Custom(muted)),
             );
         section = section.add(widget::settings::item_row(vec![
             icon::from_name("network-server-symbolic").size(24).into(),
@@ -281,7 +311,7 @@ pub fn settings_section(app: &App) -> Element<'_, Message> {
             row::with_capacity(2)
                 .spacing(theme::spacing().space_xxs)
                 .align_y(Alignment::Center)
-                .push(icon::from_name(icon_name).size(14))
+                .push(state_icon(app, icon_name))
                 .push(text::body(words))
                 .into()
         };
@@ -294,10 +324,15 @@ pub fn settings_section(app: &App) -> Element<'_, Message> {
                 )
                 .into()
         };
-        section = section.add(widget::settings::item_row(vec![
-            container(said).width(Length::Fill).into(),
-            next,
-        ]));
+        section = section.add(if app.s.drive_wait.is_some() {
+            drive_waiting()
+        } else {
+            widget::settings::item_row(vec![container(said).width(Length::Fill).into(), next])
+                .into()
+        });
+        if let Some(e) = app.s.drive_error.as_ref().filter(|_| acct.drive) {
+            section = section.add(error_line(e));
+        }
         if !app.s.failed.is_empty() {
             // The status line above counts them; this names each with its reason.
             let mut list = column::with_capacity(app.s.failed.len()).width(Length::Fill);
@@ -306,7 +341,7 @@ pub fn settings_section(app: &App) -> Element<'_, Message> {
                     text::caption(format!(
                         "{} · {}",
                         path.trim_end_matches(".md"),
-                        not_synced(why)
+                        not_synced(why, service(app))
                     ))
                     .class(theme::Text::Custom(muted)),
                 ));
@@ -316,58 +351,139 @@ pub fn settings_section(app: &App) -> Element<'_, Message> {
         // Apart from Sync now, so that one is not hit for the other.
         section = section.add(widget::settings::item_row(vec![
             widget::space::horizontal().width(Length::Fill).into(),
-            button::standard(fl!("webdav-remove"))
-                .on_press(Message::Sync(SyncMsg::AccountRemove))
-                .into(),
+            remove_button(),
         ]));
     } else {
-        let busy = app.s.form_busy;
-        let ready =
-            !busy && !app.s.form_url.trim().is_empty() && !app.s.form_user.trim().is_empty();
-        let url = widget::text_input("https://", app.s.form_url.as_str())
-            .on_input(|t| Message::Sync(SyncMsg::AccountUrl(t)))
-            .on_submit(|_| Message::Sync(SyncMsg::AccountConnect));
-        let user = widget::text_input("", app.s.form_user.as_str())
-            .on_input(|t| Message::Sync(SyncMsg::AccountUser(t)))
-            .on_submit(|_| Message::Sync(SyncMsg::AccountConnect));
-        let password = widget::secure_input("", app.s.form_password.as_str(), None, true)
-            .on_input(|t| Message::Sync(SyncMsg::AccountPassword(t)))
-            .on_submit(|_| Message::Sync(SyncMsg::AccountConnect));
-        section = section
-            .add(field(
-                fl!("webdav-url"),
-                url.into(),
-                Some(fl!("webdav-url-hint")),
-            ))
-            .add(field(fl!("webdav-user"), user.into(), None))
-            .add(field(
-                fl!("webdav-password"),
-                password.into(),
-                Some(fl!("webdav-password-hint")),
-            ));
-        let go = button::suggested(if busy {
-            fl!("webdav-checking")
-        } else {
-            fl!("webdav-connect")
-        })
-        .on_press_maybe(ready.then_some(Message::Sync(SyncMsg::AccountConnect)));
-        let said: Element<'_, Message> = match &app.s.form_error {
-            Some(e) => error_line(e),
-            None => widget::space::horizontal().into(),
+        let mut choices = vec![(SyncWith::Nothing, fl!("sync-with-nothing"))];
+        if app.google().is_some() {
+            choices.push((SyncWith::Drive, DRIVE_NAME.to_string()));
+        }
+        choices.push((SyncWith::Server, fl!("webdav")));
+        for (with, name) in choices {
+            section = section.add(
+                widget::radio(
+                    text::body(name).width(Length::Fill),
+                    with,
+                    Some(app.s.with),
+                    |with| Message::Sync(SyncMsg::With(with)),
+                )
+                .width(Length::Fill),
+            );
+        }
+        section = match app.s.with {
+            SyncWith::Nothing => section,
+            SyncWith::Drive if app.s.drive_wait.is_some() => section.add(drive_waiting()),
+            SyncWith::Drive => section.add(drive_offer(app)),
+            SyncWith::Server => server_form(app, section),
         };
-        section = section.add(widget::settings::item_row(vec![
-            container(said).width(Length::Fill).into(),
-            go.into(),
-        ]));
     }
     section.into()
 }
 
+/// The address, user name and password of a server, and the button that tries them.
+fn server_form<'a>(
+    app: &'a App,
+    mut section: widget::settings::Section<'a, Message>,
+) -> widget::settings::Section<'a, Message> {
+    let busy = app.s.form_busy;
+    let ready = !busy && !app.s.form_url.trim().is_empty() && !app.s.form_user.trim().is_empty();
+    let url = widget::text_input("https://", app.s.form_url.as_str())
+        .on_input(|t| Message::Sync(SyncMsg::AccountUrl(t)))
+        .on_submit(|_| Message::Sync(SyncMsg::AccountConnect));
+    let user = widget::text_input("", app.s.form_user.as_str())
+        .on_input(|t| Message::Sync(SyncMsg::AccountUser(t)))
+        .on_submit(|_| Message::Sync(SyncMsg::AccountConnect));
+    let password = widget::secure_input("", app.s.form_password.as_str(), None, true)
+        .on_input(|t| Message::Sync(SyncMsg::AccountPassword(t)))
+        .on_submit(|_| Message::Sync(SyncMsg::AccountConnect));
+    section = section
+        .add(field(
+            fl!("webdav-url"),
+            url.into(),
+            Some(fl!("webdav-url-hint")),
+        ))
+        .add(field(fl!("webdav-user"), user.into(), None))
+        .add(field(
+            fl!("webdav-password"),
+            password.into(),
+            Some(fl!("webdav-password-hint")),
+        ));
+    let go = button::suggested(if busy {
+        fl!("webdav-checking")
+    } else {
+        fl!("webdav-connect")
+    })
+    .on_press_maybe(ready.then_some(Message::Sync(SyncMsg::AccountConnect)));
+    let said: Element<'_, Message> = match &app.s.form_error {
+        Some(e) => error_line(e),
+        None => widget::space::horizontal().into(),
+    };
+    section = section.add(widget::settings::item_row(vec![
+        container(said).width(Length::Fill).into(),
+        go.into(),
+    ]));
+    section
+}
+
+fn remove_button<'a>() -> Element<'a, Message> {
+    button::standard(fl!("webdav-remove"))
+        .on_press(Message::Sync(SyncMsg::AccountRemove))
+        .into()
+}
+
+/// The row that starts Google Drive, what it will see, and what became of the last try under it.
+fn drive_offer(app: &App) -> Element<'_, Message> {
+    if let Some(account) = app.drive_elsewhere() {
+        let folder = account.vault.display().to_string();
+        let who = column::with_capacity(2)
+            .spacing(theme::spacing().space_xxs)
+            .width(Length::Fill)
+            .push(text::body(DRIVE_NAME))
+            .push(
+                text::caption(fl!("webdav-syncs", folder = folder))
+                    .class(theme::Text::Custom(muted)),
+            );
+        return widget::settings::item_row(vec![who.into(), remove_button()]).into();
+    }
+    let line = row::with_capacity(2)
+        .spacing(theme::spacing().space_xs)
+        .align_y(Alignment::Center)
+        .push(
+            container(text::caption(fl!("drive-only-own")).class(theme::Text::Custom(muted)))
+                .width(Length::Fill),
+        )
+        .push(
+            button::suggested(fl!("webdav-connect"))
+                .on_press_maybe((!app.s.form_busy).then_some(Message::Sync(SyncMsg::DriveConnect))),
+        );
+    column::with_capacity(2)
+        .spacing(theme::spacing().space_xxs)
+        .push(line)
+        .push_maybe(app.s.drive_error.as_deref().map(error_line))
+        .into()
+}
+
+/// The row while the browser is waited for.
+fn drive_waiting<'a>() -> Element<'a, Message> {
+    widget::settings::item_row(vec![
+        container(text::body(fl!("drive-waiting")))
+            .width(Length::Fill)
+            .into(),
+        button::standard(fl!("cancel"))
+            .on_press(Message::Sync(SyncMsg::DriveCancel))
+            .into(),
+    ])
+    .into()
+}
+
 /// Why a note is not synced, in words. The log has the server's own.
-fn not_synced(why: &str) -> String {
+fn not_synced(why: &str, service: &'static str) -> String {
+    if why == notes_sync::provider::Error::Full.to_string() {
+        return fl!("sync-server-full", service = service);
+    }
     match why.strip_prefix("server error: ") {
-        Some(code) if code.contains("507") => fl!("sync-server-full"),
-        Some(_) => fl!("sync-not-taken"),
+        Some(code) if code.contains("507") => fl!("sync-server-full", service = service),
+        Some(_) => fl!("sync-not-taken", service = service),
         None => why.to_string(),
     }
 }
@@ -421,7 +537,7 @@ pub fn merged_line(app: &App) -> Option<Element<'_, Message>> {
     let line = row::with_capacity(4)
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
-        .push(icon::from_name("emblem-synchronizing-symbolic").size(14))
+        .push(icon::from_name(ARROWS).size(14))
         .push(
             text::caption(fl!("merged-line", time = local_time(m.time, app.h24)))
                 .class(theme::Text::Custom(muted)),
@@ -657,7 +773,7 @@ pub fn conflict_pane(app: &App) -> Element<'_, Message> {
         let (head, hint) = if v.conflict.kind == ConflictKind::DeletedRemotely {
             (
                 fl!("conflict-deleted-remotely"),
-                fl!("conflict-deleted-remotely-hint"),
+                fl!("conflict-deleted-remotely-hint", service = service(app)),
             )
         } else {
             (

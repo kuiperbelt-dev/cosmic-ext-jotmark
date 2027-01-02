@@ -97,6 +97,7 @@ impl Client {
             Input::Check(b) => vec![Value::from(*b)],
             Input::Choose(s) => vec![Value::from(s.as_str())],
             Input::Pick(when) => vec![Value::from(when.to_string())],
+            Input::Seek(to) => vec![Value::from(*to)],
         };
         let body = (link.id(), action, parameter);
         self.call(&link.actions_name(), ACTIONS, "Run", &body)

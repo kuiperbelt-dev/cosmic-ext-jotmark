@@ -97,7 +97,22 @@ pub enum Part {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ends: Option<Timestamp>,
         state: State,
+        /// When present, the person can move the position: the host runs this action with where to, 0 to 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        /// Whole seconds of the whole thing, for a host to say the time at a position.
+        #[serde(
+            default,
+            deserialize_with = "seconds",
+            skip_serializing_if = "Option::is_none"
+        )]
+        length: Option<u64>,
     },
+}
+
+/// A length that cannot be read is left out, and the rest of the part stays.
+fn seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    Ok(Value::deserialize(d)?.as_u64())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,13 +172,15 @@ pub struct Choice {
 }
 
 /// What the person did with a part.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Input {
     Press,
     Check(bool),
     Choose(String),
     /// A new day or time.
     Pick(When),
+    /// A new position, 0 to 1.
+    Seek(f64),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -222,11 +239,8 @@ impl Part {
             | Part::ChoicePicker { id, .. }
             | Part::Button { id, .. }
             | Part::DateTimeInput { id, .. } => Some(id),
-            Part::Text { .. }
-            | Part::Fact { .. }
-            | Part::Time { .. }
-            | Part::Image { .. }
-            | Part::Progress { .. } => None,
+            Part::Progress { id, .. } => id.as_deref(),
+            Part::Text { .. } | Part::Fact { .. } | Part::Time { .. } | Part::Image { .. } => None,
         }
     }
 
@@ -263,6 +277,7 @@ impl Part {
             (Part::Button { .. }, Input::Press)
             | (Part::CheckBox { .. }, Input::Check(_))
             | (Part::DateTimeInput { .. }, Input::Pick(_)) => true,
+            (Part::Progress { id: Some(_), .. }, Input::Seek(to)) => (0.0..=1.0).contains(to),
             (Part::ChoicePicker { options, .. }, Input::Choose(v)) => {
                 options.iter().any(|o| o.value == *v)
             }
@@ -422,6 +437,7 @@ impl Card {
                 value,
                 ends,
                 state,
+                ..
             } => Some(format!(
                 "{label}: {}",
                 progress_text(*value, *ends, *state, now.timestamp())
@@ -450,6 +466,7 @@ impl Card {
                     value,
                     ends,
                     state,
+                    ..
                 } => format!(
                     "{label}: {}",
                     progress_text(*value, *ends, *state, Timestamp::now())

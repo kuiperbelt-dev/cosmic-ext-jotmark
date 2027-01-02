@@ -570,6 +570,12 @@ impl<Message: Clone + 'static> Editor<'_, Message> {
                     shell.request_redraw();
                 }
             }
+            // The pointer cannot leave while a button is held, unless a drag to another program has taken it. The
+            // release goes there, so the drag in the text ends here.
+            mouse::Event::CursorLeft => {
+                self.let_go(state, shell);
+                state.link = None;
+            }
             // Where all of the text is in view the wheel belongs to what the editor is in.
             mouse::Event::WheelScrolled { delta }
                 if over.is_some() && self.bar(bounds).is_some() =>

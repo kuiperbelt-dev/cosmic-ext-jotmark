@@ -214,7 +214,7 @@ fn a_new_note_gets_its_first_line_for_a_file_name_and_one_from_before_keeps_its_
         put(
             dir.path(),
             "Links.md",
-            "See [[Untitled]] and [[Untitled (2)]].\n",
+            "See [[Untitled]] and [[Untitled (1)]].\n",
             50,
         );
         let there = ["Untitled.md", "Links.md"].map(|n| dir.path().join(n));
@@ -229,12 +229,12 @@ fn a_new_note_gets_its_first_line_for_a_file_name_and_one_from_before_keeps_its_
 
         // Signs may become a list, and a list item is no title. The note is left and opened again in between.
         let _ = app.update(Message::Menu(MenuAction::NewNote));
-        assert_eq!(app.open_rel(), Some("Untitled (2).md"));
+        assert_eq!(app.open_rel(), Some("Untitled (1).md"));
         type_text(&mut app, "-");
         save(&mut app);
-        assert_eq!(app.open_rel(), Some("Untitled (2).md"));
+        assert_eq!(app.open_rel(), Some("Untitled (1).md"));
         open(&mut app, PLAN);
-        open(&mut app, "Untitled (2).md");
+        open(&mut app, "Untitled (1).md");
         to_the_start(&mut app);
         type_text(&mut app, "Call: the plumber ");
         save(&mut app);
@@ -252,24 +252,24 @@ fn a_new_note_gets_its_first_line_for_a_file_name_and_one_from_before_keeps_its_
             read(&dir, "Call- the plumber -.md"),
             format!("Call: the plumber {kept}\n")
         );
-        assert!(!dir.path().join("Untitled (2).md").exists());
+        assert!(!dir.path().join("Untitled (1).md").exists());
 
         // Once: the name does not follow the line from then on.
         type_text(&mut app, "today ");
         save(&mut app);
         assert_eq!(app.open_rel(), Some("Call- the plumber -.md"));
 
-        // A file that gets the name Untitled (2) later is not the one that was made.
-        outside(&mut app, &dir, "Untitled (2).md", "Other words\n");
-        open(&mut app, "Untitled (2).md");
+        // A file that gets the name Untitled (1) later is not the one that was made.
+        outside(&mut app, &dir, "Untitled (1).md", "Other words\n");
+        open(&mut app, "Untitled (1).md");
         to_the_start(&mut app);
         type_text(&mut app, "x");
         save(&mut app);
-        assert_eq!(app.open_rel(), Some("Untitled (2).md"));
+        assert_eq!(app.open_rel(), Some("Untitled (1).md"));
         assert_eq!(read(&dir, "Untitled.md"), "My Old words\n");
         assert_eq!(
             read(&dir, "Links.md"),
-            "See [[Untitled]] and [[Untitled (2)]].\n"
+            "See [[Untitled]] and [[Untitled (1)]].\n"
         );
     }
 }

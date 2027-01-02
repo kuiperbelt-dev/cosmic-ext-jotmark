@@ -9,7 +9,9 @@ use base64::Engine as _;
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 use ureq::http::{Method, Request, Response};
 
-use crate::provider::{Cond, Entry, Error, Listing, Provider, Result, is_listed, same_etag};
+use crate::provider::{
+    Cond, Entry, Error, Listing, Provider, Result, is_listed, parse_time, same_etag,
+};
 
 mod discover;
 pub use discover::{connect, with_scheme};
@@ -157,7 +159,7 @@ impl WebDav {
             base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"))
         );
         // Timeouts count while nothing moves, so a large file on a slow line still goes through.
-        let agent = ureq::Agent::new_with_config(
+        let agent = google_signin::net::agent(
             ureq::config::Config::builder()
                 .http_status_as_error(false)
                 .allow_non_standard_methods(true)
@@ -427,7 +429,13 @@ impl WebDav {
     /// halfway, or fails on a full disk, leaves the version there untouched. For a server that
     /// ignores conditions, where a `PUT` gives nothing up by going this way; some of them write
     /// an upload straight into the file. [`Error::Unsupported`] when the server cannot move.
-    fn put_aside(&self, path: &str, data: &[u8], cond: &Cond) -> Result<String> {
+    fn put_aside(
+        &self,
+        path: &str,
+        data: &[u8],
+        cond: &Cond,
+        headers: &[(&str, &str)],
+    ) -> Result<String> {
         // For a new file the move itself refuses to write over another (`Overwrite: F`).
         if matches!(cond, Cond::Match(_)) {
             self.check_cond(path, cond)?;
@@ -444,7 +452,7 @@ impl WebDav {
             Some((dir, _)) => format!("{dir}/{name}"),
             None => name,
         };
-        let moved = self.upload_and_move(&part, path, data, cond);
+        let moved = self.upload_and_move(&part, path, data, cond, headers);
         if moved.is_err() {
             // What is left behind if this fails too is cleared by a later listing.
             let _ = self.send("DELETE", &self.url(&part), &[], &[]);
@@ -452,12 +460,19 @@ impl WebDav {
         moved
     }
 
-    fn upload_and_move(&self, part: &str, path: &str, data: &[u8], cond: &Cond) -> Result<String> {
+    fn upload_and_move(
+        &self,
+        part: &str,
+        path: &str,
+        data: &[u8],
+        cond: &Cond,
+        dated: &[(&str, &str)],
+    ) -> Result<String> {
         let url = self.url(part);
-        let (mut status, mut resp) = self.send("PUT", &url, &[], data)?;
+        let (mut status, mut resp) = self.send("PUT", &url, dated, data)?;
         if matches!(status, 404 | 409) {
             self.make_parents(part)?;
-            (status, resp) = self.send("PUT", &url, &[], data)?;
+            (status, resp) = self.send("PUT", &url, dated, data)?;
         }
         if !(200..=299).contains(&status) {
             return Err(Error::Other(format!("PUT {status}")));
@@ -484,7 +499,7 @@ impl WebDav {
         if sent.is_some_and(|e| same_etag(&e, &now)) {
             return Ok(now);
         }
-        let (there, _) = self.fetch(path)?;
+        let (there, ..) = self.fetch(path)?;
         Ok(if there == data {
             now
         } else {
@@ -492,13 +507,24 @@ impl WebDav {
         })
     }
 
-    fn put_once(&mut self, path: &str, data: &[u8], cond: &Cond) -> Result<String> {
+    fn put_once(
+        &mut self,
+        path: &str,
+        data: &[u8],
+        cond: &Cond,
+        modified: Option<SystemTime>,
+    ) -> Result<String> {
+        // Nextcloud and ownCloud take the file's date from this header, in Unix seconds.
+        let seconds = modified
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|t| t.as_secs().to_string());
+        let dated: Vec<(&str, &str)> = seconds.iter().map(|s| ("X-OC-Mtime", s.as_str())).collect();
         // `folder_etags` marks a Nextcloud or ownCloud server.
         if self.folder_etags && matches!(cond, Cond::Match(_)) {
             self.wait_out_its_second(path)?;
         }
         if self.check_first {
-            match self.put_aside(path, data, cond) {
+            match self.put_aside(path, data, cond, &dated) {
                 // A server that cannot move takes the upload under its own name.
                 Err(Error::Unsupported) => {}
                 done => return done,
@@ -507,7 +533,7 @@ impl WebDav {
         self.check_cond(path, cond)?;
         let mut tried_parents = false;
         loop {
-            let (status, resp) = self.conditional("PUT", path, cond, &[], data)?;
+            let (status, resp) = self.conditional("PUT", path, cond, &dated, data)?;
             match status {
                 200..=299 => {
                     if let Some(e) = etag_header(&resp) {
@@ -636,15 +662,20 @@ impl Provider for WebDav {
     }
 
     fn get(&mut self, path: &str) -> Result<(Vec<u8>, String)> {
-        let (data, etag) = self.fetch(path)?;
+        let (data, etag, _) = self.get_dated(path)?;
+        Ok((data, etag))
+    }
+
+    fn get_dated(&mut self, path: &str) -> Result<(Vec<u8>, String, Option<SystemTime>)> {
+        let (data, etag, modified) = self.fetch(path)?;
         if let Some(e) = etag {
-            return Ok((data, e));
+            return Ok((data, e, modified));
         }
         // No ETag in the reply: read the revision, then the content again. A revision that held
         // across the second read belongs to it; otherwise the revision is unknown and the next run
         // fetches the file again.
         let before = self.etag_of(path)?;
-        let (data, _) = self.fetch(path)?;
+        let (data, _, modified) = self.fetch(path)?;
         let after = self.etag_of(path)?;
         Ok((
             data,
@@ -653,15 +684,28 @@ impl Provider for WebDav {
             } else {
                 "\"unknown\"".into()
             },
+            modified,
         ))
     }
 
     /// An overwrite that leaves the revision as it was is sent again a second later: a server
     /// that keeps one revision per second would let another device write over it unseen.
     fn put(&mut self, path: &str, data: &[u8], cond: &Cond) -> Result<String> {
+        self.put_dated(path, data, cond, None)
+    }
+
+    fn put_dated(
+        &mut self,
+        path: &str,
+        data: &[u8],
+        cond: &Cond,
+        modified: Option<SystemTime>,
+    ) -> Result<String> {
         let mut again = 0;
         loop {
-            let etag = self.put_once(path, data, cond)?;
+            // A revision made from the date and size only moves on with a new date, so a second
+            // try leaves the date to the server.
+            let etag = self.put_once(path, data, cond, modified.filter(|_| again == 0))?;
             if again == 3 || !matches!(cond, Cond::Match(m) if same_etag(m, &etag)) {
                 return Ok(etag);
             }
@@ -762,8 +806,8 @@ impl Provider for WebDav {
 }
 
 impl WebDav {
-    /// One `GET`: the content and the ETag header, if any.
-    fn fetch(&self, path: &str) -> Result<(Vec<u8>, Option<String>)> {
+    /// One `GET`: the content, the ETag header and the `Last-Modified` time, where sent.
+    fn fetch(&self, path: &str) -> Result<(Vec<u8>, Option<String>, Option<SystemTime>)> {
         let (status, mut resp) = self.send("GET", &self.url(path), &[], &[])?;
         match status {
             200 => {}
@@ -771,13 +815,18 @@ impl WebDav {
             s => return Err(Error::Other(format!("GET {s}"))),
         }
         let etag = etag_header(&resp);
+        let modified = resp
+            .headers()
+            .get("Last-Modified")
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_time);
         let data = resp
             .body_mut()
             .with_config()
             .limit(512 * 1024 * 1024)
             .read_to_vec()
             .map_err(|e| Error::Offline(e.to_string()))?;
-        Ok((data, etag))
+        Ok((data, etag, modified))
     }
 }
 

@@ -6,6 +6,7 @@ use cosmic_ext_parts::search;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use cosmic::Application;
 use cosmic::app::Task;
 use cosmic::iced::core::keyboard::{Key, Modifiers};
 use cosmic::iced::widget::text_editor::Action;
@@ -16,7 +17,10 @@ use notes_core::Vault;
 use super::dialogs::Keyboard;
 use super::last::Gone;
 use super::unsaved::Why;
-use super::{App, Drawer, Message, NARROW_W, Nav, Pane, picture_titles, start_watcher};
+use super::{
+    App, Drawer, Message, NARROW_W, Nav, Pane, picture_titles, reveal_soon, start_watcher,
+};
+use crate::cli::Ask;
 use crate::editing;
 use crate::fl;
 use crate::history::Kind;
@@ -93,6 +97,32 @@ impl App {
         self.save_now();
         self.drop_blank_untitled();
         self.open_note(rel);
+    }
+
+    /// A search from elsewhere on the desktop: its note, or all its matches in the list.
+    pub(super) fn show_asked(&mut self, ask: Ask) -> cosmic::app::Task<Message> {
+        match ask {
+            Ask::Note(id) => {
+                let notes = self.vault.list(&notes_core::Scope::All);
+                let found = notes.iter().find(|n| crate::searching::note_id(n) == id);
+                let Some(rel) = found.map(|n| n.rel.clone()) else {
+                    return cosmic::app::Task::none();
+                };
+                let cleared = self.update(Message::Nav(Nav::All));
+                let opened = self.update(Message::Select(rel));
+                cosmic::app::Task::batch([cleared, opened, reveal_soon()])
+            }
+            Ask::Search(words) => {
+                let cleared = self.update(Message::Nav(Nav::All));
+                let asked = self.update(Message::Search(words.join(" ")));
+                // A window that is only starting has no box to give the keyboard to yet.
+                let drawn = Task::future(async {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    cosmic::Action::App(Message::FocusSearch)
+                });
+                cosmic::app::Task::batch([cleared, asked, self.open_search(), drawn])
+            }
+        }
     }
 
     pub(super) fn on_edit(&mut self, action: Action) -> Task<Message> {
@@ -173,6 +203,8 @@ impl App {
         }
         if self.x.rename_input.is_some() {
             self.x.rename_input = None;
+        } else if self.x.tags_ask.is_some() {
+            self.x.tags_ask = None;
         } else if self.x.picker.is_some() {
             self.x.picker = None;
         } else if self.x.link.is_some() {
@@ -343,12 +375,12 @@ impl App {
 
     /// Has the desktop open an address.
     #[cfg(not(test))]
-    fn hand_on(&mut self, address: String) {
+    pub(super) fn hand_on(&mut self, address: String) {
         let _ = std::process::Command::new("xdg-open").arg(address).spawn();
     }
 
     #[cfg(test)]
-    fn hand_on(&mut self, address: String) {
+    pub(super) fn hand_on(&mut self, address: String) {
         self.x.handed_on.push(address);
     }
 
@@ -504,8 +536,8 @@ impl App {
         }
     }
 
-    /// Deleting stamps the file with the time of the deletion; a note that comes back has its own date again.
-    fn put_date_back(&mut self, rel: &str, at: std::time::SystemTime) {
+    /// Gives the file of a note its date `at` again, after something that is no change to its text.
+    pub(super) fn put_date_back(&mut self, rel: &str, at: std::time::SystemTime) {
         let path = self.vault.root().join(rel);
         let set = std::fs::File::options()
             .write(true)

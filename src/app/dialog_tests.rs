@@ -105,6 +105,7 @@ fn synced() -> (tempfile::TempDir, App, MemoryRemote) {
 
 fn db(app: &App, dir: &tempfile::TempDir) -> std::path::PathBuf {
     crate::syncing::Account {
+        drive: false,
         url: app.config.sync_url.clone(),
         user: app.config.sync_user.clone(),
         vault: dir.path().to_path_buf(),

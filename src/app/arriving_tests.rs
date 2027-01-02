@@ -111,3 +111,53 @@ fn nothing_goes_into_another_note_and_it_is_said() {
         assert_eq!(app.x.said, ["Not pasted: the note is no longer open"]);
     }
 }
+
+#[test]
+fn a_card_takes_the_place_of_the_paste_and_never_of_what_was_typed() {
+    use super::card_offer::paste_of;
+    let link = scrap_core::Link::new("org.example.Sheet", "total").unwrap();
+    let mut card = scrap_core::Card::new(Some(link.clone()), "Total");
+    card.value = Some("$5".into());
+    let line = "[Total: \\$5](scrap://org.example.Sheet/total)";
+    let made = || Ok((link.clone(), card.clone()));
+    for new in [true, false] {
+        let pasted = || {
+            let (dir, mut app) = note(new, "Trip\n");
+            let was = body(&app);
+            let id = ctrl_v(&mut app);
+            let what = words(&app, "$5");
+            arrives(&mut app, id, what);
+            let paste = paste_of(&app, &was);
+            (dir, app, paste)
+        };
+
+        // One step of undo for the card, the next for the paste.
+        let (_d, mut app, paste) = pasted();
+        let _ = app.card_made(paste, made());
+        assert_eq!(body(&app), format!("Trip\n{line}\n"), "new editor: {new}");
+        let _ = app.update(Message::Undo);
+        assert_eq!(body(&app), "Trip\n$5", "new editor: {new}");
+        let _ = app.update(Message::Undo);
+        assert_eq!(body(&app), "Trip\n", "new editor: {new}");
+
+        // Typed below: the card still takes the place of the value.
+        let (_d, mut app, paste) = pasted();
+        type_text(&mut app, "\nmore");
+        let _ = app.card_made(paste, made());
+        assert_eq!(
+            body(&app),
+            format!("Trip\n{line}\nmore"),
+            "new editor: {new}"
+        );
+
+        // Typed onto the value: it stays, and the card goes below.
+        let (_d, mut app, paste) = pasted();
+        type_text(&mut app, " each");
+        let _ = app.card_made(paste, made());
+        let now = body(&app);
+        assert!(
+            now.starts_with("Trip\n$5 each\n") && now.contains(line),
+            "new editor: {new}: {now:?}"
+        );
+    }
+}

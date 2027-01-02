@@ -19,8 +19,9 @@ use scrap_core::{Card, Client, Fault, Input, Link, MIME, Update, When};
 use tokio::sync::{OnceCell, Semaphore};
 use tokio::time::Instant;
 
+use super::card_offer::CardPaste;
 use super::paste_card::{Added, Offer};
-use super::{App, ClipImage, Message, Nav, Pane};
+use super::{App, Message, Nav, Pane};
 use crate::cards::{self, Heard, Status};
 use crate::fl;
 
@@ -30,6 +31,10 @@ const CACHE_AFTER: Duration = Duration::from_secs(2);
 #[derive(Clone, Debug)]
 pub enum ScrapMsg {
     Heard(Link, Heard),
+    /// A card's progress bar is being dragged, to this position from 0 to 1.
+    Seeking(Link, String, f64),
+    /// The progress bar was let go.
+    Seek,
     /// A check box, a choice or a button of a card was used.
     Use(Link, String, Input),
     /// The owner's answer to a use. The last number is how many cards it had sent before.
@@ -51,6 +56,12 @@ pub enum ScrapMsg {
     NothingForCard,
     /// Make a card of what was copied.
     Offered(Offer),
+    /// What was just pasted can be a card: offer it.
+    Offer(Box<CardPaste>, Offer),
+    /// The button of that offer.
+    MakeCard(Box<CardPaste>, Offer),
+    /// An app's answer to that.
+    Made(Box<CardPaste>, Added),
     /// An app's answer to that, with the copied plain text.
     Added(Added, String),
     /// Open the thing in its own app.
@@ -60,8 +71,6 @@ pub enum ScrapMsg {
     /// The activation token for opening it.
     Token(Link, Option<String>),
     Opened(bool),
-    /// A card dropped on the note.
-    Dropped(Vec<u8>),
     SaveCache(u64),
 }
 
@@ -81,13 +90,6 @@ pub(super) fn msg(m: ScrapMsg) -> cosmic::Action<Message> {
 
 /// The type of Markdown text (RFC 7763).
 const MARKDOWN: &str = "text/markdown";
-
-/// What the clipboard holds, best first: a card, a picture, then Markdown with cards in it.
-pub enum Clip {
-    Card(Vec<u8>),
-    Picture(Vec<u8>, String),
-    Markdown(String),
-}
 
 /// Copied note text, in every format offered, the richest first.
 #[derive(Debug, PartialEq, Eq)]
@@ -209,30 +211,6 @@ pub fn clean(text: String) -> String {
             .replace('\0', "")
     } else {
         text
-    }
-}
-
-impl AllowedMimeTypes for Clip {
-    fn allowed() -> Cow<'static, [String]> {
-        let mut all = vec![MIME.to_string()];
-        all.extend(ClipImage::allowed().iter().cloned());
-        all.push(MARKDOWN.to_string());
-        Cow::Owned(all)
-    }
-}
-
-impl TryFrom<(Vec<u8>, String)> for Clip {
-    type Error = ();
-
-    fn try_from((bytes, mime): (Vec<u8>, String)) -> Result<Self, ()> {
-        if mime == MIME {
-            return Ok(Clip::Card(bytes));
-        }
-        if mime == MARKDOWN {
-            return WithCards::try_from((bytes, mime)).map(|t| Clip::Markdown(t.0));
-        }
-        let ClipImage(bytes, ext) = ClipImage::try_from((bytes, mime))?;
-        Ok(Clip::Picture(bytes, ext))
     }
 }
 
@@ -478,6 +456,13 @@ impl App {
                 }
                 return pictures;
             }
+            ScrapMsg::Seeking(link, action, to) => self.x.cards.seeking = Some((link, action, to)),
+            ScrapMsg::Seek => {
+                if let Some((link, action, to)) = self.x.cards.seeking.take() {
+                    self.x.bar_let_go = Some(std::time::Instant::now());
+                    return self.on_thing(ScrapMsg::Use(link, action, Input::Seek(to)));
+                }
+            }
             ScrapMsg::Use(link, action, input) => {
                 let told = self.x.cards.told(&link);
                 let Some(seq) = self.x.cards.change(&link, &action, &input) else {
@@ -562,7 +547,12 @@ impl App {
             // It comes as the arrival of a paste.
             ScrapMsg::Offered(_) => {}
             ScrapMsg::Added(added, text) => return self.card_added(added, text),
+            ScrapMsg::Offer(pasted, offer) => return self.offer_card(*pasted, offer),
+            ScrapMsg::MakeCard(pasted, offer) => return self.make_card(*pasted, offer),
+            ScrapMsg::Made(pasted, added) => return self.card_made(*pasted, added),
             ScrapMsg::Fold(link) => self.x.cards.fold(&link),
+            // A bar was let go over the card's name.
+            ScrapMsg::Open(_) if self.ends_a_drag() => {}
             ScrapMsg::Open(link) => {
                 use cosmic::iced::platform_specific::shell::commands::activation;
                 return activation::request_token(
@@ -585,7 +575,6 @@ impl App {
                 warning!("thing-failed", "a thing could not be opened");
                 return self.small_failure(fl!("scrap-open-failed"));
             }
-            ScrapMsg::Dropped(bytes) => return self.put_card(&bytes),
             ScrapMsg::SaveCache(n) => {
                 if n == self.x.cache_gen {
                     self.save_cards();
@@ -595,6 +584,16 @@ impl App {
         Task::none()
     }
 
+    /// Whether a button release that arrives now ends a drag of a card's progress bar, and so is no click on
+    /// what lies under the pointer.
+    pub(super) fn ends_a_drag(&self) -> bool {
+        self.x.cards.seeking.is_some()
+            || self
+                .x
+                .bar_let_go
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(100))
+    }
+
     /// What cards are drawn from.
     pub(crate) fn things(&self, live: bool) -> crate::rich::Things<'_> {
         crate::rich::Things {
@@ -602,6 +601,11 @@ impl App {
             h24: self.h24,
             live,
             week_start: self.week_start,
+            out: crate::rich::Out {
+                window: self.core.main_window_id(),
+                vault: &self.vault,
+                rel: &self.x.images_of,
+            },
         }
     }
 

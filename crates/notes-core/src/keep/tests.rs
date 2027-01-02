@@ -282,7 +282,7 @@ fn a_note_already_in_the_folder_is_not_replaced() {
     fs::write(d.path().join("Keep/Plan.md"), "mine\n").unwrap();
     assert_eq!(run(&mut v, &z).notes, 1);
     assert_eq!(text(&v, "Keep/Plan.md"), "mine\n");
-    assert!(d.path().join("Keep/Plan (2).md").is_file());
+    assert!(d.path().join("Keep/Plan (1).md").is_file());
 }
 
 #[test]

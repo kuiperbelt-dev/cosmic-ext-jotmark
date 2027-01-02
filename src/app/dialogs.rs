@@ -77,6 +77,7 @@ pub(super) fn closes_something(message: &Message) -> bool {
         | Message::RetryAsked
         | Message::RenameSubmit
         | Message::RenameCancel
+        | Message::TagsDone
         | Message::TrashEmpty
         | Message::TrashKeep
         | Message::Import(ImportMsg::Close)
@@ -164,6 +165,8 @@ impl App {
         } else if self.x.moving.is_some() && self.s.ask.is_none() {
             // Its search field: typing narrows the list, and Enter moves.
             widget::text_input::focus(self.x.move_id.clone())
+        } else if self.x.tags_ask.is_some() {
+            widget::text_input::focus(self.x.tag_id.clone())
         } else if self.s.sign_in.is_some() {
             widget::text_input::focus(self.x.sign_in_field.clone())
         } else if self.dialog().is_some() {

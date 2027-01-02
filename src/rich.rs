@@ -203,16 +203,37 @@ fn kind_gap(prev: Option<&Block>, cur: &Block) -> f32 {
     }
 }
 
+/// What a picture needs to be dragged out of the window: where it is, and the note it is in.
+#[derive(Clone, Copy)]
+pub struct Out<'a> {
+    pub window: Option<cosmic::iced::window::Id>,
+    pub vault: &'a notes_core::Vault,
+    pub rel: &'a str,
+}
+
 /// A picture of a note, or the name of one that is not there. With `on_size` it can be dragged to another width.
 pub(crate) fn picture<'a>(
     image: Option<&Handle>,
     alt: &str,
     width: Option<u32>,
     on_size: Option<impl Fn(Option<u32>) -> Message + 'a>,
+    target: &str,
+    out: Out<'a>,
+    unselect: Option<Message>,
 ) -> Element<'a, Message> {
+    let open = |h| {
+        let (name, shown) = (target.to_string(), Handle::clone(h));
+        let load = move || {
+            let path = out.vault.find_attachment(out.rel, &name)?;
+            Some(crate::app::picture_out(&path).looks(shown.clone()))
+        };
+        Sizable::new(h, width)
+            .on_open(Message::OpenPicture(target.to_string()))
+            .on_drag(out.window, unselect.clone(), load)
+    };
     match (image, on_size) {
-        (Some(h), Some(f)) => Sizable::new(h, width).on_size(f).into(),
-        (Some(h), None) => Sizable::new(h, width).into(),
+        (Some(h), Some(f)) => open(h).on_size(f).into(),
+        (Some(h), None) => open(h).into(),
         (None, _) => text::caption(crate::fl!("image-missing", name = alt))
             .class(theme::Text::Custom(crate::view::muted))
             .into(),
@@ -228,6 +249,7 @@ pub struct Things<'a> {
     pub live: bool,
     /// The day a calendar's week begins with.
     pub week_start: jiff1::civil::Weekday,
+    pub out: Out<'a>,
 }
 
 /// Draws the body. `body` is the note text without frontmatter; `images` holds the decoded pictures by the name
@@ -313,7 +335,12 @@ pub fn view<'a>(
                 width,
             } => {
                 let fixed = None::<fn(Option<u32>) -> Message>;
-                editable(picture(images.get(target), alt, *width, fixed), *line)
+                // Not `editable`: the edit waits, so that a double click can open the picture instead.
+                let out = things.out;
+                let shown = picture(images.get(target), alt, *width, fixed, target, out, None);
+                widget::mouse_area(shown)
+                    .on_release(Message::PictureClicked(*line))
+                    .into()
             }
             Block::Scrap { line, url, title } => match url.parse() {
                 Ok(link) => crate::card_view::view(&link, title, Some(*line), things),

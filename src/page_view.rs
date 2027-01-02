@@ -100,7 +100,11 @@ fn element<'a>(app: &'a App, e: &Embedded, live: bool) -> Element<'a, Message> {
         Some(Drawn::Picture { target, alt, width }) => {
             let image = app.x.images.get(&target);
             let on_size = move |width| Message::Page(PageMsg::SizePicture(id, width));
-            rich::picture(image, &alt, width, live.then_some(on_size))
+            let (on_size, out) = (live.then_some(on_size), app.things(live).out);
+            // The text selects from the picture until the drag starts. Nothing stays selected, so that the next key typed
+            // does not replace the picture.
+            let unselect = Message::Page(PageMsg::Do(Action::ClearSelection));
+            rich::picture(image, &alt, width, on_size, &target, out, Some(unselect))
         }
         Some(Drawn::Card { link, title }) => card_view::view(&link, &title, None, app.things(live)),
         None => text::body(e.text.clone()).into(),
@@ -253,7 +257,8 @@ pub fn paste_card_entry(app: &App) -> Item<MenuAction, String> {
 pub fn clipboard_menu(app: &App) -> Vec<Item<MenuAction, String>> {
     let note = app.page();
     let selected = note.is_some_and(|n| n.content.document().selection().is_some());
-    let paste = if note.is_some() {
+    // With no note open a paste begins one.
+    let paste = if note.is_some() || (app.open_rel().is_none() && !app.trash_or_conflicts()) {
         Item::Button(fl!("paste"), None, MenuAction::Paste)
     } else {
         Item::ButtonDisabled(fl!("paste"), None, MenuAction::Paste)

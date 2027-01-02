@@ -335,6 +335,22 @@ impl NoteText {
         }
     }
 
+    /// Puts the line of a card in place of the lines in `span`, as one step of undo. A caret in them goes to the
+    /// line below the card; one elsewhere stays with its text.
+    pub fn replace_with_card(&mut self, span: Span, line: &str, markdown: bool) {
+        let user = self.caret_span();
+        let inside = user.1 >= span.0 && user.1 <= span.1;
+        let new = if inside {
+            format!("{line}\n")
+        } else {
+            line.to_string()
+        };
+        match self {
+            NoteText::Two(t) => t.replace_with_card(span, user, inside, &new, markdown),
+            NoteText::One(t) => t.replace(span, &new),
+        }
+    }
+
     /// Puts the line of a card where the person writes. `markdown`: the Markdown is what they chose to see.
     pub fn add_card(&mut self, line: &str, markdown: bool) {
         match self {

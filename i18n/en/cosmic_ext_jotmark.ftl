@@ -81,6 +81,10 @@ why-read-only = this folder is read-only
 why-folder-missing = the folder is not there
 why-folder-empty = the notes folder is empty
 why-unknown = it could not be written
+
+# The command line: `add`.
+add-empty = There is no text to save.
+add-not-text = Not saved: the text is not UTF-8.
 unsaved-title = Some text could not be saved
 copy-text = Copy text
 quit-anyway = Quit anyway
@@ -190,6 +194,10 @@ color-rgb = RGB
 color-recent = Recent
 color-copied = Copied
 tag-add = Add a tag
+tags-title = Tags of “{ $name }”
+tag-in-text = Written in the note's text
+note-more = More
+done = Done
 tag-remove = Remove tag
 tag-removed = Tag removed
 tag-undo-failed = The tag could not be put back
@@ -216,6 +224,7 @@ restored = Note restored
 delete-forever = Delete for good
 deleted-on = Deleted { $when }
 settings-sync = Sync
+sync-with-nothing = Not synced
 webdav = Nextcloud or another server (WebDAV)
 webdav-url = Server address
 webdav-url-hint = For Nextcloud, its web address. Notes go in its Notes folder.
@@ -230,6 +239,16 @@ webdav-certificate = The server could not prove who it is. Check the address, or
 webdav-not-dav = No notes folder was found at that address. For Nextcloud, enter its web address.
 webdav-keyring-failed = The password could not be saved
 webdav-remove = Remove account
+drive-only-own = Syncs only files made by Jotmark
+drive-waiting = Finish signing in in your browser
+drive-page-title = Google Drive is connected
+drive-page = You can close this page and go back to Jotmark.
+drive-page-again = Close this page and connect again in Jotmark.
+drive-denied = Access was not given
+drive-timed-out = Signing in took too long
+drive-unreachable = Google cannot be reached
+drive-failed = Signing in did not work
+drive-keyring-failed = The sign-in could not be saved
 sign-in = Sign in…
 sign-in-title = Sign in again
 sign-in-do = Sign in
@@ -241,8 +260,14 @@ sync-syncing = Syncing…
 sync-offline = Offline
 sync-sign-in = Signed out
 sync-failed = Sync failed
-sync-server-full = The server is full
-sync-not-taken = The server did not take it
+sync-server-full = { $service ->
+    [drive] Google Drive is full
+   *[server] The server is full
+}
+sync-not-taken = { $service ->
+    [drive] Google Drive did not take it
+   *[server] The server did not take it
+}
 sync-waiting = { $count ->
     [one] 1 change waiting
    *[other] { $count } changes waiting
@@ -259,7 +284,10 @@ ask-delete-title = { $count ->
     [one] Delete 1 file?
    *[other] Delete { $count } files?
 }
-ask-delete-remote = Delete on the server:
+ask-delete-remote = { $service ->
+    [drive] Delete on Google Drive:
+   *[server] Delete on the server:
+}
 ask-delete-local = Move to the trash here:
 ask-delete-more = { $count ->
     [one] and 1 more
@@ -273,7 +301,10 @@ account-removed = Account removed
 ask-empty-title = The notes folder is empty
 ask-empty-body = If it is on another drive, connect it first.
 ask-download = Download notes
-ask-server-title = The server folder changed
+ask-server-title = { $service ->
+    [drive] The Google Drive folder changed
+   *[server] The server folder changed
+}
 ask-server-body = It is older than at the last sync, or was replaced. Merging deletes nothing.
 ask-restored-title = This notes folder changed
 ask-restored-body = It is older than at the last sync. Merging deletes nothing.
@@ -299,7 +330,10 @@ conflict-both = Keep both lines
 conflict-by-hand = Edit by hand
 conflict-two = Keep as two notes
 conflict-deleted-remotely = Deleted on another device, edited here
-conflict-deleted-remotely-hint = Your edited note was put back on the server.
+conflict-deleted-remotely-hint = { $service ->
+    [drive] Your edited note was put back on Google Drive.
+   *[server] Your edited note was put back on the server.
+}
 conflict-deleted-locally = Deleted here, edited on another device
 conflict-deleted-locally-hint = The other device's version was brought back.
 conflict-keep = Keep it
@@ -318,6 +352,10 @@ feedback = Send feedback
 about-comments = Notes app that keeps Markdown files, for the COSMIC™ desktop
 paste = Paste
 paste-as-card = Paste as Card
+# Shown after a paste, beside the button below.
+pasted = Pasted
+# Puts a live card in place of what was just pasted.
+paste-make-card = Make it a card
 keys-notes = Notes
 keys-editing = Editing
 keys-list = Note list
@@ -369,7 +407,8 @@ scrap-add-failed = Could not make a card
 paste-note-left = Not pasted: the note is no longer open
 scrap-nothing = Nothing to paste as a card
 paste-too-slow = Nothing was pasted: the program you copied from took too long
-drop-not-usable = Only pictures and sound files can be dropped here
+paste-nothing = Nothing to paste
+drop-not-usable = Only pictures, sound files and text can be dropped here
 scrap-asking = Waiting for your answer in its app
 scrap-as-of = as of { $time }
 

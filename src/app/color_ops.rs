@@ -65,8 +65,7 @@ impl App {
         o.read_front();
         if o.doc.color() != color {
             o.doc.set_color(color);
-            o.dirty = true;
-            self.save_now();
+            self.save_marks();
         }
     }
 

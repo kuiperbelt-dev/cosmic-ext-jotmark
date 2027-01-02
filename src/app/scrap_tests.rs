@@ -13,6 +13,7 @@ use super::scrap::{follow, perform};
 use super::tests::{app, old_app, put, read, type_text};
 use super::{App, Message, ScrapMsg};
 use crate::cards::{Heard, Status};
+use cosmic_ext_parts::transfer::Given;
 
 struct Bus {
     daemon: Child,
@@ -250,8 +251,11 @@ fn a_pasted_card_gets_its_own_line_at_the_caret_as_one_step() {
 
     // In the rich view there is no caret: the card goes to the end.
     app.desk.get_mut().unwrap().text.two_mut().unwrap().source = false;
-    let json = card(false).write().unwrap();
-    let _ = app.update(Message::Scrap(ScrapMsg::Dropped(json.into_bytes())));
+    let json = card(false).write().unwrap().into_bytes();
+    let _ = app.update(Message::Dropped(Given::Own {
+        format: scrap_core::MIME.into(),
+        bytes: json,
+    }));
     assert_eq!(app.open_body().unwrap(), format!("ab\ncd\n{line}"));
 }
 

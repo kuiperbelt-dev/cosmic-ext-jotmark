@@ -89,6 +89,8 @@ pub struct Cards {
     /// The decoded pictures of cards by [`picture_key`]; `None` while one is being decoded or when it cannot be.
     pub pictures: HashMap<u64, Option<Handle>>,
     pub picking: Option<Picking>,
+    /// The progress bar being dragged: its card, its action and where the pointer has it.
+    pub seeking: Option<(Link, String, f64)>,
     /// Goes up with every card that reads differently, for what is drawn from them outside the note.
     pub changes: u64,
     /// The cache file is behind.
@@ -156,6 +158,28 @@ impl Cards {
         Some(card.headline())
     }
 
+    /// Where the pointer has this card's progress bar, while it is dragged.
+    pub fn dragged(&self, link: &Link, action: &str) -> Option<f64> {
+        let (of, id, to) = self.seeking.as_ref()?;
+        (of == link && id == action).then_some(*to)
+    }
+
+    /// Ends a drag whose card no longer has that bar: its release will not come.
+    fn end_drag(&mut self, link: &Link) {
+        let lost = self.seeking.as_ref().is_some_and(|(of, id, to)| {
+            of == link
+                && !self.things.get(link).is_some_and(|t| {
+                    t.status == Status::Live
+                        && t.card
+                            .as_ref()
+                            .is_some_and(|c| c.offers(id, &Input::Seek(*to)))
+                })
+        });
+        if lost {
+            self.seeking = None;
+        }
+    }
+
     pub fn heard(&mut self, link: &Link, heard: Heard) {
         let t = self.things.entry(link.clone()).or_default();
         match heard {
@@ -184,6 +208,7 @@ impl Cards {
                 }
             }
         }
+        self.end_drag(link);
     }
 
     fn put(&mut self, link: &Link, card: Card) {
@@ -317,6 +342,7 @@ impl Cards {
             t.asking = false;
             t.pending.clear();
         }
+        self.end_drag(link);
     }
 
     /// Which watch of this link is wanted now.
@@ -381,6 +407,7 @@ fn apply(card: &mut Card, action: &str, input: &Input) {
             (Part::CheckBox { value, .. }, Input::Check(b)) => *value = *b,
             (Part::ChoicePicker { value, .. }, Input::Choose(c)) => value.clone_from(c),
             (Part::DateTimeInput { value, .. }, Input::Pick(w)) => value.clone_from(w),
+            (Part::Progress { value, .. }, Input::Seek(to)) => *value = Some(*to),
             _ => {}
         }
     }

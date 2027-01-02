@@ -2,6 +2,7 @@
 
 use cosmic::iced::advanced::text::{Ellipsize, EllipsizeHeightLimit};
 use cosmic::iced::alignment::Vertical;
+use cosmic::iced::clipboard::dnd::DndAction;
 use cosmic::iced::core::text::Wrapping;
 use cosmic::iced::widget::text_editor::{Binding, KeyPress, Status};
 use cosmic::iced::{Alignment, Length};
@@ -9,10 +10,11 @@ use cosmic::widget::menu::{Item, ItemHeight, ItemWidth};
 use cosmic::widget::{self, button, column, container, icon, row, text};
 use cosmic::{Element, theme};
 use cosmic_ext_parts::named::alone;
+use cosmic_ext_parts::transfer::{self, Wants};
 use cosmic_ext_parts::{drawer, empty, search, sidebar};
 use notes_core::Group;
 
-use crate::app::{App, Drawer, FolderMsg, MenuAction, MenuTarget, Message, Nav, NoteDrag, Pane};
+use crate::app::{App, Drawer, FolderMsg, MenuAction, MenuTarget, Message, Nav, NoteOut, Pane};
 use crate::caret::{CaretProbe, popup_place};
 use crate::fl;
 use crate::highlight::{self, MarkdownHighlighter};
@@ -261,10 +263,11 @@ fn first_note_page(app: &App) -> Element<'_, Message> {
     if app.offers_quick_key() {
         col = col.push(crate::panels::quick_key_offer());
     }
-    col.push(empty_list(app))
+    let page = col
+        .push(empty_list(app))
         .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        .height(Length::Fill);
+    takes_drops(app, page.into())
 }
 
 /// In place of the notes while their folder is not there.
@@ -435,7 +438,7 @@ fn sidebar(app: &App) -> Element<'_, Message> {
         rows.push(container(line).padding([0, sp.space_s]).into());
     }
     rows.push(nav_item(
-        "user-trash-symbolic",
+        "edit-delete-symbolic",
         fl!("recently-deleted"),
         app.x.trash_count,
         Nav::Trash,
@@ -523,11 +526,22 @@ fn note_list(app: &App) -> Element<'_, Message> {
             .height(Length::Fill);
         crate::sorting::area(list)
     };
-    column::with_capacity(2)
+    let list = column::with_capacity(2)
         .spacing(sp.space_xxxs)
         .push(head)
-        .push(below)
-        .into()
+        .push(below);
+    takes_drops(app, list.into())
+}
+
+/// The cards or the list: what another program lets go over them begins a new note.
+pub fn takes_drops<'a>(app: &App, notes: Element<'a, Message>) -> Element<'a, Message> {
+    // Under a large card the cards still have their place in the window, and would be asked before the card.
+    let wants = if app.card_open() {
+        Wants::new()
+    } else {
+        App::drops()
+    };
+    transfer::area(notes, wants, Message::NewFromDrop)
 }
 
 /// So many rows make one [`crate::kept::Stretch`].
@@ -738,8 +752,13 @@ pub(crate) fn as_row(
     let row = crate::folder_view::with_menu(MenuTarget::Note(rel.to_string()), row);
     let dragged = rel.to_string();
     let begins = Message::Folder(FolderMsg::Dragged(dragged.clone()));
-    let row = widget::dnd_source::<Message, NoteDrag>(row)
-        .drag_content(move || NoteDrag(dragged.clone()))
+    let text = app.x.text_out.clone();
+    let row = widget::dnd_source::<Message, NoteOut>(row)
+        .action(DndAction::Copy)
+        .drag_content(move || NoteOut {
+            rel: dragged.clone(),
+            text: text.clone(),
+        })
         .on_start(Some(begins))
         .on_cancel(Some(Message::SortEnd))
         .on_finish(Some(Message::SortEnd))
@@ -1117,8 +1136,14 @@ fn editor_pane(app: &App) -> Element<'_, Message> {
         None if app.nav == Nav::Trash => crate::panels::trash_pane(app),
         None if app.nav == Nav::Conflicts => crate::sync_view::conflict_pane(app),
         // Beside a list with no note in it, its page says it already.
-        None if app.rows.is_empty() => widget::space::horizontal().into(),
-        None => empty::page("text-x-generic-symbolic", fl!("no-note-selected")).view(),
+        None if app.rows.is_empty() => {
+            let blank = container(widget::space::horizontal()).height(Length::Fill);
+            takes_drops(app, blank.width(Length::Fill).into())
+        }
+        None => {
+            let page = empty::page("text-x-generic-symbolic", fl!("no-note-selected")).view();
+            takes_drops(app, page)
+        }
         Some(note) => {
             let date = app
                 .open_modified()
@@ -1190,17 +1215,13 @@ fn editor_pane(app: &App) -> Element<'_, Message> {
             }
             let col = col.push(layers);
             let in_place = page_text.is_some();
-            widget::dnd_destination(col, App::drop_mimes())
-                .on_finish(move |mime, data, _, x, y| {
-                    if in_place {
-                        crate::app::PageMsg::dropped(&mime, data, x, y)
-                    } else if mime == scrap_core::MIME {
-                        Message::Scrap(crate::app::ScrapMsg::Dropped(data))
-                    } else {
-                        Message::Dropped(crate::app::paths_of_uri_list(&data))
-                    }
-                })
-                .into()
+            transfer::area_at(col, App::drops(), move |what, at| {
+                if in_place {
+                    crate::app::PageMsg::dropped(what, at)
+                } else {
+                    Message::Dropped(what)
+                }
+            })
         }
     };
     container(inner)

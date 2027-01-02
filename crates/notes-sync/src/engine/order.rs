@@ -56,7 +56,7 @@ impl<P: Provider> Engine<P> {
         if local_text.as_ref() != Some(&text) {
             let before = local.as_deref().map(hash);
             if self
-                .write_local_if(FILE, text.as_bytes(), before.as_deref())?
+                .write_local_if(FILE, text.as_bytes(), before.as_deref(), None)?
                 .is_none()
             {
                 // Changed meanwhile: the next run looks again.

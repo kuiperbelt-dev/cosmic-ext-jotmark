@@ -45,6 +45,9 @@ modules:
         install -Dm0644 res/$FLATPAK_ID.svg /app/share/icons/hicolor/scalable/apps/$FLATPAK_ID.svg
         install -Dm0644 res/$FLATPAK_ID-symbolic.svg /app/share/icons/hicolor/symbolic/apps/$FLATPAK_ID-symbolic.svg
         install -Dm0644 res/$FLATPAK_ID.metainfo.xml /app/share/metainfo/$FLATPAK_ID.metainfo.xml
+        install -Dm0644 res/$FLATPAK_ID.search-provider.ini /app/share/gnome-shell/search-providers/$FLATPAK_ID.search-provider.ini
+        install -Dm0644 res/$FLATPAK_ID.SearchProvider.service /app/share/dbus-1/services/$FLATPAK_ID.SearchProvider.service
+        sed -i 's|^Exec=/usr/|Exec=/app/|' /app/share/dbus-1/services/$FLATPAK_ID.SearchProvider.service
         install -Dm0644 res/$NAME.1 /app/share/man/man1/$NAME.1
         install -Dm0644 -t /app/share/licenses/$FLATPAK_ID LICENSE THIRD-PARTY-LICENSES.md
     sources:

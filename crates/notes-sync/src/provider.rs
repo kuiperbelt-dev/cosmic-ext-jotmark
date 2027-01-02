@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::time::SystemTime;
 
 /// A remote file as a listing shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +45,8 @@ pub enum Error {
     NotFound,
     /// The service does not offer this operation (a `MOVE` refused with 405 or 501).
     Unsupported,
+    /// The account's storage is full.
+    Full,
     /// Anything else, with the status or reason.
     Other(String),
 }
@@ -56,6 +59,7 @@ impl fmt::Display for Error {
             Error::Changed => f.write_str("changed on the server"),
             Error::NotFound => f.write_str("not found"),
             Error::Unsupported => f.write_str("not supported by the server"),
+            Error::Full => f.write_str("the storage is full"),
             Error::Other(why) => write!(f, "server error: {why}"),
         }
     }
@@ -70,6 +74,21 @@ pub trait Provider {
     fn get(&mut self, path: &str) -> Result<(Vec<u8>, String)>;
     /// Writes a file, making its folders, and returns the new revision.
     fn put(&mut self, path: &str, data: &[u8], cond: &Cond) -> Result<String>;
+    /// [`Provider::get`], with the time the file was last written, where the service tells it.
+    fn get_dated(&mut self, path: &str) -> Result<(Vec<u8>, String, Option<SystemTime>)> {
+        let (data, etag) = self.get(path)?;
+        Ok((data, etag, None))
+    }
+    /// [`Provider::put`] of content last written at `modified`, which a service that can keeps.
+    fn put_dated(
+        &mut self,
+        path: &str,
+        data: &[u8],
+        cond: &Cond,
+        _modified: Option<SystemTime>,
+    ) -> Result<String> {
+        self.put(path, data, cond)
+    }
     /// Deletes a file; `Ok` also when it was already gone.
     fn delete(&mut self, path: &str, cond: &Cond) -> Result<()>;
     /// Moves a file whose revision is still `etag` to a free `to`, and returns its new revision.
@@ -90,6 +109,23 @@ pub trait Provider {
     /// Deletes the hidden folder `dir` and everything in it.
     fn delete_folder(&mut self, _dir: &str) -> Result<()> {
         Ok(())
+    }
+    /// What the service remembers between app starts, without secrets. The engine keeps it in its
+    /// database after each run and gives it back with [`Provider::restore`].
+    fn state(&self) -> Option<String> {
+        None
+    }
+    fn restore(&mut self, _state: &str) {}
+    /// What [`Provider::state`] holds about one file, so that the engine can keep it as each file
+    /// is synced, before the run ends. Empty when nothing is remembered of the file; `None` for a
+    /// service without state.
+    fn file_state(&self, _path: &str) -> Option<String> {
+        None
+    }
+    fn restore_file(&mut self, _path: &str, _state: &str) {}
+    /// The secret the sign-in has now, where a service can change it while running.
+    fn secret(&self) -> Option<String> {
+        None
     }
 }
 
@@ -131,6 +167,18 @@ impl<T: Provider + ?Sized> Provider for Box<T> {
     fn put(&mut self, path: &str, data: &[u8], cond: &Cond) -> Result<String> {
         (**self).put(path, data, cond)
     }
+    fn get_dated(&mut self, path: &str) -> Result<(Vec<u8>, String, Option<SystemTime>)> {
+        (**self).get_dated(path)
+    }
+    fn put_dated(
+        &mut self,
+        path: &str,
+        data: &[u8],
+        cond: &Cond,
+        modified: Option<SystemTime>,
+    ) -> Result<String> {
+        (**self).put_dated(path, data, cond, modified)
+    }
     fn delete(&mut self, path: &str, cond: &Cond) -> Result<()> {
         (**self).delete(path, cond)
     }
@@ -149,6 +197,34 @@ impl<T: Provider + ?Sized> Provider for Box<T> {
     fn delete_folder(&mut self, dir: &str) -> Result<()> {
         (**self).delete_folder(dir)
     }
+    fn state(&self) -> Option<String> {
+        (**self).state()
+    }
+    fn restore(&mut self, state: &str) {
+        (**self).restore(state)
+    }
+    fn file_state(&self, path: &str) -> Option<String> {
+        (**self).file_state(path)
+    }
+    fn restore_file(&mut self, path: &str, state: &str) {
+        (**self).restore_file(path, state)
+    }
+    fn secret(&self) -> Option<String> {
+        (**self).secret()
+    }
+}
+
+/// A time as RFC 3339 in UTC.
+pub(crate) fn rfc3339(t: SystemTime) -> String {
+    chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// A time written as RFC 3339 or as an HTTP date.
+pub(crate) fn parse_time(s: &str) -> Option<SystemTime> {
+    chrono::DateTime::parse_from_rfc3339(s)
+        .or_else(|_| chrono::DateTime::parse_from_rfc2822(s))
+        .ok()
+        .map(SystemTime::from)
 }
 
 /// Whether `path` is `dir` or below it.

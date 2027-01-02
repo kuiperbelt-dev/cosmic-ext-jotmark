@@ -221,7 +221,7 @@ mod tests {
         let second = save(d.path(), FOLDER, "Call the vet\nTuesday\n", now())
             .unwrap()
             .unwrap();
-        assert_eq!(second, "Quick Notes/Call the vet (2).md");
+        assert_eq!(second, "Quick Notes/Call the vet (1).md");
         assert_eq!(
             fs::read_to_string(d.path().join("Quick Notes/Call the vet.md")).unwrap(),
             "Call the vet\n"

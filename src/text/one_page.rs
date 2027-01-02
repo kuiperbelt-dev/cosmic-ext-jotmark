@@ -12,7 +12,7 @@ use notes_core::markdown::Checklist;
 use notes_core::{drawn_table, links, reading};
 
 use crate::cards;
-use crate::pending::{Span, offset, position};
+use crate::pending::{self, Span, offset, position};
 
 /// About how tall a picture and a card are, until they were drawn once.
 const PICTURE: f32 = 240.0;
@@ -423,6 +423,18 @@ impl OnePage {
         document.selection().is_none()
             && line
                 .is_some_and(|l| l.text().trim().is_empty() && matches!(l.kind(), LineKind::Text))
+    }
+
+    /// Puts `new` in place of the text in `span`, as one step of undo. The caret stays with the text it is in.
+    pub fn replace(&mut self, span: Span, new: &str) {
+        let text = self.content.text();
+        let at = |o| {
+            let (line, column) = pending::position(&text, o);
+            Pos::new(line, column)
+        };
+        self.content
+            .document_mut()
+            .replace(at(span.0), at(span.1), new);
     }
 
     /// Puts lines of their own below the line with the caret, or above it when the caret is at its start. The

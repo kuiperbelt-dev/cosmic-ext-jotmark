@@ -10,7 +10,7 @@ use notes_core::{links, markdown};
 use crate::cards;
 use crate::editing;
 use crate::history::{History, Kind};
-use crate::pending::Span;
+use crate::pending::{Span, kept};
 
 pub struct TwoPage {
     pub content: Content,
@@ -222,6 +222,30 @@ impl TwoPage {
                     .line_text(self.content.cursor().position.line)
                     .trim()
                     .is_empty())
+    }
+
+    /// Replaces `span` with `new`. `inside` says that the person's caret, at `user`, is in what goes: then the card
+    /// is drawn at once, as one pasted while typing is.
+    pub fn replace_with_card(
+        &mut self,
+        span: Span,
+        user: Span,
+        inside: bool,
+        new: &str,
+        markdown: bool,
+    ) {
+        self.record(Kind::Other);
+        let before = self.content.text().len();
+        self.select_span(span);
+        let paste = Edit::Paste(Arc::new(new.to_string()));
+        self.content.perform(Action::Edit(paste));
+        if !inside {
+            let after = self.content.text().len();
+            self.select_span(kept(user, span, before, after));
+        } else if self.at_caret() && !markdown {
+            self.source = false;
+            self.typing = true;
+        }
     }
 
     /// Puts the line of a card on a line of its own at the caret, or at the end of the note in the rich view.

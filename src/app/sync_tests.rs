@@ -223,6 +223,7 @@ fn removing_the_account_removes_its_sync_state() {
 #[test]
 fn each_folder_has_its_own_database() {
     let a = crate::syncing::Account {
+        drive: false,
         url: "https://files.example.test/dav/notes".into(),
         user: "kit".into(),
         vault: std::path::PathBuf::from("/vaults/one"),

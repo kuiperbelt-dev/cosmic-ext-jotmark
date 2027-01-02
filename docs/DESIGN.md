@@ -87,6 +87,9 @@ Jotmark's own, unknown to the component:
 
 - **Pictures.** `![[a.png]]`, `![[a.png|300]]`, `![words](a.png)`, `![words|300](a.png)` and `![](a.png)`. A line of its own is drawn; in the
   list a picture is its name or its words. In the middle of a line the drawn note shows what the editor shows.
+  A double click on a drawn picture asks cosmic-ext-previewer to show its file (`src/previewer.rs`), or hands the file
+  to `xdg-open` when no previewer answers; on the lower right corner it gives the picture its own size instead. In the
+  old editor's rich view a single click edits the line only once the time for a second click is up.
 - **Cards**, `blocks::scrap_link`: a line that is only a `scrap://` link. Its title drops every backslash before a sign.
 
 ## The open note's text
@@ -137,6 +140,19 @@ title or the text, case-insensitively, title matches first, then newest first. T
 notes a search takes about 1 ms, or about 20 ms when every note is a result (`cargo run --release -p notes-core
 --example speed`).
 
+## Searches from elsewhere
+
+`cosmic-ext-jotmark search-provider` answers `org.gnome.Shell.SearchProvider2` as
+`dev.kuiperbelt.Jotmark.SearchProvider` (`src/searching.rs` over `crates/search-provider`, which knows nothing of
+Jotmark). The bus starts it; it opens no window and ends after three idle minutes. It indexes the notes folder of the
+settings with the same `Vault` and search as the window, keeps the index current with the watcher, and writes nothing.
+The window's autosave is how typed text reaches it. Unsettled conflict copies, which the window keeps out of its
+results, are listed here: only sync's records know them.
+
+A result's id is a hash of the note's path and title, so a new note under a freed name is another one. Opening a result
+is a second start of the app (`open-note ID`, `search WORD...`), which libcosmic hands to the window that is open. It is
+started in a systemd scope of its own, so that stopping the provider leaves it running.
+
 ## Outside edits
 
 A watcher (inotify through `notify`) reports changes under the vault. The vault re-reads the path and reports only
@@ -156,6 +172,48 @@ server carry `If-Match` or `If-None-Match: *`, so a change made in between is ne
 A delete on the other side moves the local file to `.trash`; a delete on the server moves the file into
 `.notes-trash/<date time id>/` there, kept 30 days, or deletes it where the server refuses `MOVE`. Dot files and
 folders are never synced, except the order file (below).
+
+### Google Drive
+
+The window's part is `src/app/drive.rs`. One account at a time: Google Drive or a server, told apart by
+`config.sync_drive`. The refresh token is in the keyring only, under the account id `google-drive`, and is stored again
+when a run changed it. The provider's folder id and path-to-id map (`Provider::state`) are kept in the account's
+database by the engine, so they go with the account. Each file's id is also written before its base
+(`Provider::file_state`), so a run that never ends leaves no synced file unknown; the save at the end of a run takes
+those entries in. While Drive syncs one notes folder, another folder is offered only
+to remove that account. A debug build takes `JOTMARK_TEST_GOOGLE=http://127.0.0.1:port`
+as the token and API address; a release build reads no such variable.
+
+The Drive calls, the keyring and the sign-in are the shared crates `google-drive` and `google-signin` (kept in
+cosmic-ext-parts, copied into `vendor/`). Neither knows anything about Jotmark.
+
+Sign-in is OAuth for desktop apps with a redirect to
+`127.0.0.1`, PKCE and `state`, asking for `drive.file` only, so Jotmark sees only the files it made. A file put into
+the folder from the Drive website or another program is not seen. The client id and secret are build-time environment
+variables (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`); a build without them has no Google sign-in.
+
+`notes_sync::drive` keeps the notes in one folder, "Jotmark", in My Drive. It is found by its remembered id, else by a
+private mark on it (so it may be renamed), else by name, which gives it the mark.
+
+- **Two files with one name.** Drive allows it. The one created first (the lowest id on a tie) keeps the name; each
+  other one is renamed on Drive to `Title (1).md` and up, so both sync and neither is left out. Folders that share a
+  name read as one, and new files go into the oldest. A `/` in a name becomes `-`.
+- **Revision** is `md5Checksum`: a rename or a view leaves it, a change of content does not.
+- **A listing is not trusted on absence.** A known file that a listing lacks is asked for by id. It counts as gone
+  only when Drive says it is not found, trashed or outside the folder; if Drive does not say, the path is left alone.
+  The provider's ids by path are kept between app starts for this.
+- **Writes.** Drive documents no conditional write. The file is looked at again just before its content goes up, and
+  afterwards its revision history is read: content saved in between is marked to be kept (Drive hands out an older
+  revision only then) and becomes `Title (conflict DATE).md`. If that fails, it stays in the version history.
+- **Deleting** moves to Drive's trash, not to `.notes-trash`. A note trashed or moved out of the folder on Drive moves
+  to the local `.trash`, under the deletion rules below.
+- **Calls.** A known file is read by its id, not searched for. An idle run makes two calls, a new note three. The top
+  folder is looked at once a run, and folder ids are remembered for the run.
+- The changes feed answers whether anything changed; if so the folder is listed in full. Google Docs and shortcuts
+  are passed over. Rate limits and server errors are waited out a few times. Once Drive says the storage is full, no
+  more content goes up until the next listing.
+
+### Both remotes
 
 A file missing from one side counts as deleted only when the run can trust that side:
 
@@ -302,17 +360,29 @@ Jotmark is a host for the cards of `vendor/scrap-core` (its `docs/FORMAT.md`).
   A watch that could not start is tried again when a note is opened or the window gets the keyboard.
 - A check box, a choice or a day shows at once and goes back if the app does not do it. While the app asks its person,
   the card shows its old state and says that the app is waiting.
+- A progress bar with an `id` is a slider: it follows the pointer, and the app is told when it is let go. A release
+  that ends such a drag is no click on what lies under the pointer.
 - A card shows its value with its title. A picture is decoded away from the window's thread, two at a time, and only up to 16 MB unpacked. A countdown draws again
   when its words change, once a minute, and only while its card is on show. While the app is away the card says since
   when it was true, and its controls are off.
 - **Paste from another app** (`src/app/paste_card.rs`): the types that installed apps accept, from their `.desktop`
-  files, never text or pictures. Ctrl+V on an empty line with one value copied (one line, no tab) asks the app for a
-  card only of a type that points at a thing that exists already (the spreadsheet link), so an ordinary paste never
-  makes anything in another app; anywhere else a paste is what it is without this. **Edit, Paste as Card** asks for
-  any accepted type, wherever the caret is. A refusal is shown and the plain text pasted. The entry is always enabled, and says so when there is nothing to make a card of.
+  files, never text or pictures. **Edit, Paste as Card** asks for any accepted type, wherever the caret is. A refusal is
+  shown and the plain text pasted. The entry is always enabled, and says so when there is nothing to make a card of.
+- **Make it a card** (`src/app/card_offer.rs`): Ctrl+V pastes what it would without any app: one copied cell is its
+  text, a range its table. When the clipboard also has a type that points at a thing that exists already (the
+  spreadsheet link), an installed app accepts it, and a table format (SYLK) says that cells were copied and not words
+  of a text document, a toast offers **Make it a card**. No app is asked before the
+  button is pressed, so its refusals show only then, and the pasted text stays.
+  - The card replaces what was pasted, as its own step of undo.
+  - No offer where the paste shares a line with other text, or is in a block of code: a card needs a line of its own.
+  - When the pasted text, or text above it, has changed since, the card goes below the caret's line.
+  - Undoing the paste takes the offer away.
+  - A copied card, and a copied sound file, still become cards at once.
 - **A late paste** (`src/app/landing.rs`, `src/pending.rs`) goes where it was asked for when the text is unchanged since,
   and before what was typed right there. After any other change it goes to the caret and replaces nothing. It never goes
   into another note; a message says so.
+- **A paste takes what a drop takes** (`cosmic_ext_parts::transfer::paste`): the same formats, order and limits, with
+  text ahead of pictures. With no note open it begins one, once the clipboard has something a note can hold.
 - **The clipboard's owner may never answer.** It is another program. The clipboard is read only for a paste, away
   from the window's thread (`src/clip_read.rs`). Such a read gives up after ten seconds without a new byte, and a
   message says that nothing was pasted. A read on the window's thread (Ctrl+Shift+V, the toolkit's text fields) gives up

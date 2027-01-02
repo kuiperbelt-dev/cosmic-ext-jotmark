@@ -49,6 +49,7 @@ pub(super) fn started(vault: &Path) -> App {
     isolate();
     let flags = Flags {
         vault: vault.to_path_buf(),
+        ask: None,
     };
     let (mut app, _) = App::init(Core::default(), Cli { flags });
     let new = testing_new_editor();

@@ -284,6 +284,25 @@ impl App {
         }
     }
 
+    /// Saves the open note after a change to its pin, color or tags alone. The note keeps its date, and so its place
+    /// among the newest. Sync goes by the file's change time, which moves all the same.
+    pub(super) fn save_marks(&mut self) {
+        let root = self.vault.root().to_path_buf();
+        let Some(o) = self.desk.get_mut() else { return };
+        // Text that was not saved yet is a change of its own.
+        let typed = std::mem::replace(&mut o.dirty, true);
+        let date = std::fs::metadata(root.join(&o.rel)).and_then(|m| m.modified());
+        self.save_now();
+        let (false, Ok(date), Some(o)) = (typed, date, self.desk.get()) else {
+            return;
+        };
+        if !o.dirty {
+            let rel = o.rel.clone();
+            self.put_date_back(&rel, date);
+            self.refresh_list();
+        }
+    }
+
     /// The open note is left: one that was made in this run gets its name now, its first line finished or not.
     /// Returns the old and the new path of a file that was named.
     pub(super) fn name_left(&mut self) -> Option<(String, String)> {

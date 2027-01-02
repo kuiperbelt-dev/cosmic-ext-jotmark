@@ -275,6 +275,7 @@ fn input(parameter: &[OwnedValue]) -> Option<Input> {
         [one] => match &**one {
             Value::Bool(b) => Some(Input::Check(*b)),
             Value::Str(s) => Some(Input::Choose(s.to_string())),
+            Value::F64(to) => Some(Input::Seek(*to)),
             _ => None,
         },
         _ => None,

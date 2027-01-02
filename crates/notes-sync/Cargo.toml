@@ -7,6 +7,9 @@ description = "Sync of a notes vault with a remote folder: base store, three-way
 
 [dependencies]
 notes-core = { path = "../notes-core" }
+google-signin = { path = "../../vendor/google-signin" }
+google-drive = { path = "../../vendor/google-drive" }
+cosmic-ext-log = { path = "../../vendor/cosmic-ext-parts/log" }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 flate2 = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
@@ -17,8 +20,8 @@ roxmltree = "0.20"
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 base64 = "0.22"
 percent-encoding = "2"
-oo7 = { version = "0.7", default-features = false, features = ["tokio", "native_crypto"] }
+serde_json = "1"
 
 [dev-dependencies]
+md-5 = "0.11"
 tempfile = "3"
-tokio = { version = "1", features = ["rt", "time"] }

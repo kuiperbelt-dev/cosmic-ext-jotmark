@@ -2,7 +2,7 @@
 
 # Jotmark
 
-A notes app that keeps your notes as Markdown files in a normal folder. Imports from Google Keep and syncs with Nextcloud or another WebDAV server.
+A notes app that keeps your notes as Markdown files in a normal folder. Imports from Google Keep and syncs with Google Drive, Nextcloud or another WebDAV server.
 
 [Manual](https://github.com/kuiperbelt-dev/cosmic-ext-jotmark/blob/main/docs/MANUAL.md) · [kuiperbelt.dev/jotmark](https://kuiperbelt.dev/jotmark/) · [What's new](https://github.com/kuiperbelt-dev/cosmic-ext-jotmark/blob/main/CHANGELOG.md)
 
@@ -10,13 +10,17 @@ A notes app that keeps your notes as Markdown files in a normal folder. Imports 
 
 The files are Markdown, which is plain text with a few signs for headings, lists and links. Obsidian can open the same folder.
 
+Drag a picture from your web browser, or text from any app, onto a note. Drop it on the cards or the list and it starts a new note. Drag a note or a picture out into another app.
+
 View your notes as a list or as cards, give them colors, and put them in the order you like. Copy a reminder in [Listastic](https://github.com/kuiperbelt-dev/cosmic-ext-listastic) and paste it into a note: it stays live, so you can check it off there or here. Other apps can offer such cards too; [Scrap](https://github.com/kuiperbelt-dev/scrap) says how.
+
+A desktop search that asks apps for matches, such as [Sextant](https://github.com/kuiperbelt-dev/cosmic-ext-sextant), finds your notes. `cosmic-ext-jotmark add` saves a note from a terminal or another program.
 
 ![Notes shown as cards in several colors](https://raw.githubusercontent.com/kuiperbelt-dev/cosmic-ext-jotmark/main/docs/images/cards.png)
 
 ## Install
 
-For Pop!_OS, Ubuntu 24.04 or newer, Debian 13, and Fedora 44 and 45, on 64-bit Intel and AMD processors. Jotmark is made for COSMIC. Syncing needs a keyring for your password, such as GNOME Keyring.
+For Pop!_OS, Ubuntu 24.04 or newer, Debian 13, and Fedora 44 and 45, on 64-bit Intel and AMD processors. Jotmark is made for COSMIC. Syncing needs a keyring for your password or Google sign-in, such as GNOME Keyring.
 
 On Pop!_OS, Ubuntu and Debian, add my package source once, and you get updates with the rest of your system:
 
@@ -43,7 +47,9 @@ To install without the package source, download the `.deb` from the [releases pa
 
 Press Ctrl+N and type. The note saves itself, and is named after its first line. The first time, Jotmark also offers Super+Alt+N for Quick Note, a small window for writing something down from anywhere.
 
-To sync with Nextcloud, make an app password there under **Personal settings > Security**. Then open Jotmark's settings and enter the address (like `cloud.example.org`), your user name and that password. The manual has [every step](https://github.com/kuiperbelt-dev/cosmic-ext-jotmark/blob/main/docs/MANUAL.md#syncing), and [the way from Google Keep](https://github.com/kuiperbelt-dev/cosmic-ext-jotmark/blob/main/docs/MANUAL.md#importing-from-google-keep).
+To sync with Google Drive, open Jotmark's settings, pick **Google Drive** and press **Connect**. Your browser opens for you to sign in.
+
+To sync with Nextcloud, make an app password there under **Personal settings > Security**. Then open Jotmark's settings and enter the address (like `cloud.example.org`), your user name and that password. The manual has [every step](https://github.com/kuiperbelt-dev/cosmic-ext-jotmark/blob/main/docs/MANUAL.md#syncing) for both, and [the way from Google Keep](https://github.com/kuiperbelt-dev/cosmic-ext-jotmark/blob/main/docs/MANUAL.md#importing-from-google-keep).
 
 | Key | Does |
 |---|---|
@@ -56,8 +62,8 @@ To sync with Nextcloud, make an app password there under **Personal settings > S
 
 ## Known limits
 
-- Live cards of reminders need Listastic to be open.
-- One server account, for one notes folder. It syncs while the Jotmark window is open.
+- One Google Drive or server account, for one notes folder. It syncs while the Jotmark window is open.
+- With Google Drive, Jotmark sees only the files it made. A file you add to its folder some other way does not sync.
 - Google Keep is imported from an export, not synced.
 - If you restore the synced folder from a backup, read [this part of the manual](https://github.com/kuiperbelt-dev/cosmic-ext-jotmark/blob/main/docs/MANUAL.md#restoring-from-a-backup) first.
 - On an Apache server, if two computers upload the same note in the same instant, only the later one is kept.
@@ -65,7 +71,7 @@ To sync with Nextcloud, make an app password there under **Personal settings > S
 
 ## Privacy and files
 
-Jotmark doesn't collect anything. It connects to the server you add and nowhere else.
+Jotmark doesn't collect anything. It connects to Google Drive or the server you add, and nowhere else. For Google Drive, see the [privacy page](https://kuiperbelt.dev/privacy/).
 
 | Where | What |
 |---|---|
@@ -74,7 +80,7 @@ Jotmark doesn't collect anything. It connects to the server you add and nowhere 
 | `~/.local/share/dev.kuiperbelt.Jotmark/sync/` | What was synced last |
 | `~/.local/state/cosmic-ext-jotmark/` | Text that isn't saved in a note yet |
 
-The sync password is in your keyring. If you set up Super+Alt+N, run `cosmic-ext-jotmark keys remove` before you remove the package.
+The sync password or Google sign-in is in your keyring. If you set up Super+Alt+N, run `cosmic-ext-jotmark keys remove` before you remove the package.
 
 ## Build it yourself
 
@@ -87,6 +93,8 @@ cd cosmic-ext-jotmark
 just build-release
 sudo just install
 ```
+
+Google Drive sync is in a build of your own only if you give it your own Google client, in `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, when you build.
 
 ## Feedback and contributing
 

@@ -12,16 +12,19 @@ use cosmic::Application;
 use cosmic::app::Task;
 use cosmic::cosmic_config::CosmicConfigEntry;
 use cosmic::widget::toaster::Toast;
+use google_drive::secret;
 use notes_sync::engine::Deletions;
 use notes_sync::merge::{Pick, merge3};
-use notes_sync::{Conflict, Engine, Store, secret};
+use notes_sync::{Conflict, Engine, Store};
 
+use super::drive::{DriveSignIn, Outcome as SignedIn};
 use super::sign_in::{SignIn, connect_error, keyring_label};
 use super::{App, Message, Nav, Pane, focus_dialog};
 use crate::fl;
 use crate::leave::Writing;
 use crate::syncing::{
-    self, Account, ConflictView, Fail, MergeInfo, Outcome, Picked, Remote, Shared, Status, Then,
+    self, Account, ConflictView, Fail, MergeInfo, Outcome, Picked, Remote, Secret, Shared, Status,
+    Then,
 };
 
 /// How often the account is synced while the window is open.
@@ -51,6 +54,8 @@ pub enum SyncMsg {
     /// The run with this number ended.
     Done(u64, Box<crate::syncing::Outcome>),
     PasswordLoaded(Option<String>),
+    /// What to connect to, picked in Settings.
+    With(SyncWith),
     AccountUrl(String),
     AccountUser(String),
     AccountPassword(String),
@@ -65,6 +70,14 @@ pub enum SyncMsg {
     SignInChecked(u64, Result<(), crate::syncing::Fail>),
     SignInStored(Box<Account>, String, Result<(), String>),
     SignInCancel,
+    DriveConnect,
+    DriveCancel,
+    /// How the sign-in in the browser with this number ended.
+    DriveSignedIn(u64, SignedIn),
+    /// The keyring holds the token of the folder's account, or could not take it.
+    DriveStored(Box<Account>, Secret, Result<(), String>),
+    /// A token that changed is in the keyring, or is not.
+    DriveKept(Result<(), String>),
     AccountRemove,
     AccountRemoveUndo,
     /// Connect again, once a removed account's files are gone.
@@ -110,6 +123,15 @@ pub enum Stop {
     VaultRestored,
 }
 
+/// What Settings offers to sync with. Its form is open under the choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SyncWith {
+    #[default]
+    Nothing,
+    Drive,
+    Server,
+}
+
 #[derive(Default)]
 pub struct SyncUi {
     pub engine: Option<Shared>,
@@ -129,12 +151,19 @@ pub struct SyncUi {
     pub refused: usize,
     /// When the timer may try a refused sign-in again.
     pub retry_at: Option<Instant>,
+    pub with: SyncWith,
     pub form_url: String,
     pub form_user: String,
     pub form_password: String,
     pub form_busy: bool,
     pub form_error: Option<String>,
     pub sign_in: Option<SignIn>,
+    /// The sign-in in the browser that is waited for.
+    pub drive_wait: Option<DriveSignIn>,
+    /// Why the last sign-in to Google did not get there.
+    pub drive_error: Option<String>,
+    /// The token the keyring holds.
+    pub token: Option<Secret>,
     /// Run the engine on the window's thread and answer at once (tests).
     pub inline: bool,
     /// What the last run would have deleted, waiting for the user.
@@ -166,23 +195,31 @@ impl App {
             .filter(|a| self.x.removing.as_ref().is_none_or(|r| r.account != *a))
     }
 
-    /// Takes the account out of the window. Its sync state, password and settings stay until the
-    /// Undo toast is over or the window closes.
+    /// Takes the open folder's account out of the window, or else the Drive account of another
+    /// folder. Its sync state, password and settings stay until the Undo toast is over or the
+    /// window closes.
     fn remove_account(&mut self) -> Task<Message> {
-        let Some(acct) = self.account() else {
+        let Some(acct) = self.account().or_else(|| self.drive_elsewhere()) else {
             return Task::none();
         };
         self.finish_removal(None);
+        self.s.drive_wait = None;
         self.x.remove_seq += 1;
         let seq = self.x.remove_seq;
         let empty = SyncUi {
             inline: self.s.inline,
             ..SyncUi::default()
         };
+        // Another folder's account has no part in what the window shows.
+        let sync = if acct.vault == self.vault.root() {
+            std::mem::replace(&mut self.s, empty)
+        } else {
+            empty
+        };
         self.x.removing = Some(Removal {
             seq,
             account: acct,
-            sync: std::mem::replace(&mut self.s, empty),
+            sync,
             done: None,
         });
         self.refresh_list();
@@ -214,6 +251,7 @@ impl App {
             self.config.sync_url.clear();
             self.config.sync_user.clear();
             self.config.sync_vault.clear();
+            self.config.sync_drive = false;
             self.save_config();
         }
         debug!("notes", "the sync account was removed");
@@ -305,7 +343,7 @@ impl App {
         });
     }
 
-    fn save_config(&self) {
+    pub(super) fn save_config(&self) {
         if let Some(h) = &self.config_handle {
             let _ = self.config.write_entry(h);
         }
@@ -349,11 +387,13 @@ impl App {
     fn make_engine(&mut self, acct: &Account, remote: Remote) -> bool {
         match Store::open(&acct.db_path()) {
             Ok(store) => {
-                self.s.engine = Some(Arc::new(Mutex::new(Engine::new(
-                    self.vault.root(),
-                    store,
-                    remote,
-                ))));
+                #[allow(unused_mut)]
+                let mut engine = Engine::new(self.vault.root(), store, remote);
+                #[cfg(test)]
+                {
+                    engine.stop_after = self.x.stop_after.take();
+                }
+                self.s.engine = Some(Arc::new(Mutex::new(engine)));
                 true
             }
             Err(_) => {
@@ -523,6 +563,7 @@ impl App {
                 None => Status::Synced(o.time),
                 Some(Fail::Offline) => Status::Offline,
                 Some(Fail::SignIn) => Status::SignIn,
+                Some(Fail::Full) => Status::Full,
                 Some(
                     Fail::Deletions(_)
                     | Fail::VaultEmpty
@@ -684,8 +725,14 @@ impl App {
                     r.done = Some((run, o));
                 }
             }
-            SyncMsg::Done(_, o) => {
+            SyncMsg::Done(_, mut o) => {
                 self.s.running = None;
+                // A refused run's token is not the one to keep: a new sign-in may have replaced it.
+                let token = o.secret.take().filter(|_| o.fail != Some(Fail::SignIn));
+                let keep = match token {
+                    Some(token) => self.keep_token(token),
+                    None => Task::none(),
+                };
                 let was_open = self.s.ask_open;
                 self.apply_outcome(*o, true);
                 let focus = if self.s.ask_open && !was_open {
@@ -695,15 +742,16 @@ impl App {
                 };
                 // What asked for another run while this one was out does not cut a pause short.
                 if std::mem::take(&mut self.s.again) && self.s.status != Some(Status::SignIn) {
-                    return Task::batch([focus, self.start_sync()]);
+                    return Task::batch([keep, focus, self.start_sync()]);
                 }
-                return focus;
+                return Task::batch([keep, focus]);
             }
             SyncMsg::PasswordLoaded(pw) => {
                 let Some(acct) = self.account() else {
                     return Task::none();
                 };
                 match pw {
+                    Some(token) if acct.drive => return self.sync_drive(Secret(token)),
                     Some(_) if notes_sync::webdav::is_plain_http(&acct.url) => {
                         warning!(
                             "sync-refused",
@@ -718,12 +766,22 @@ impl App {
                     None => self.s.status = Some(Status::SignIn),
                 }
             }
+            SyncMsg::With(with) if self.s.form_busy || with == self.s.with => {}
+            SyncMsg::With(with) => {
+                self.s.with = with;
+                self.s.drive_wait = None;
+                self.s.drive_error = None;
+                self.s.form_error = None;
+            }
             SyncMsg::AccountUrl(t) => self.s.form_url = t,
             SyncMsg::AccountUser(t) => self.s.form_user = t,
             SyncMsg::AccountPassword(t) => self.s.form_password = t,
             SyncMsg::AccountConnect => {
                 self.s.form_url = notes_sync::webdav::with_scheme(&self.s.form_url);
+                self.s.drive_wait = None;
+                self.s.drive_error = None;
                 let acct = Account {
+                    drive: false,
                     url: self.s.form_url.clone(),
                     user: self.s.form_user.trim().to_string(),
                     vault: self.vault.root().to_path_buf(),
@@ -758,6 +816,7 @@ impl App {
                     // The folder found is what is saved and shown.
                     self.s.form_url = url;
                     let acct = Account {
+                        drive: false,
                         url: self.s.form_url.trim().to_string(),
                         user: self.s.form_user.trim().to_string(),
                         vault: self.vault.root().to_path_buf(),
@@ -786,9 +845,14 @@ impl App {
                     self.s.form_error = Some(crate::fl!("webdav-keyring-failed"));
                     return Task::none();
                 }
+                // A Drive account that gives way, such as another folder's, leaves no token.
+                if self.config.account().is_some_and(|a| a.drive) {
+                    self.forget_password("google-drive".into());
+                }
                 self.config.sync_url = self.s.form_url.trim().to_string();
                 self.config.sync_user = self.s.form_user.trim().to_string();
                 self.config.sync_vault = self.vault.root().to_string_lossy().into_owned();
+                self.config.sync_drive = false;
                 self.save_config();
                 let pw = std::mem::take(&mut self.s.form_password);
                 if let Some(acct) = self.account() {
@@ -808,6 +872,20 @@ impl App {
                 return self.sign_in_stored(*account, pw, r);
             }
             SyncMsg::SignInCancel => self.s.sign_in = None,
+            SyncMsg::DriveConnect => return self.drive_connect(),
+            SyncMsg::DriveCancel => self.s.drive_wait = None,
+            SyncMsg::DriveSignedIn(seq, r) => return self.drive_signed_in(seq, r),
+            SyncMsg::DriveStored(account, token, r) => {
+                return self.drive_stored(*account, token, r);
+            }
+            SyncMsg::DriveKept(r) => {
+                if r.is_err() {
+                    error!(
+                        "keyring-failed",
+                        "the sign-in could not be kept in the keyring"
+                    );
+                }
+            }
             SyncMsg::AccountRemove => return self.remove_account(),
             SyncMsg::AccountRemoveUndo => return self.undo_removal(),
             SyncMsg::Retry => return self.sync_init(),

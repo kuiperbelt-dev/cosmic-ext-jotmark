@@ -1033,7 +1033,7 @@ dependencies = [
 
 [[package]]
 name = "cosmic-ext-jotmark"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1044,17 +1044,21 @@ dependencies = [
  "cosmic-shortcuts",
  "dirs",
  "futures",
+ "google-drive",
+ "google-signin",
  "i18n-embed",
  "i18n-embed-fl",
  "image",
  "jiff 0.2.35",
  "jiff 1.1.1",
  "libcosmic",
+ "md-5",
  "notes-core",
  "notes-sync",
  "percent-encoding",
  "rust-embed",
  "scrap-core",
+ "search-provider",
  "serde",
  "serde_json",
  "smithay-clipboard",
@@ -1087,6 +1091,11 @@ version = "0.1.0"
 dependencies = [
  "cosmic-ext-new-id",
  "libcosmic",
+ "ron",
+ "serde",
+ "smithay-clipboard",
+ "zbus 6.3.0",
+ "zruntime",
 ]
 
 [[package]]
@@ -2184,6 +2193,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2c4ee00b289aba7a9e5306d57c2d05499b2e5dc427f84ac708bd2c090212cf3e"
 dependencies = [
  "gl_generator",
+]
+
+[[package]]
+name = "google-drive"
+version = "0.1.0"
+dependencies = [
+ "google-signin",
+ "md-5",
+ "oo7",
+ "percent-encoding",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
+name = "google-signin"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "percent-encoding",
+ "serde_json",
+ "sha2 0.10.9",
+ "ureq",
 ]
 
 [[package]]
@@ -3695,17 +3727,20 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "cosmic-ext-log",
  "flate2",
+ "google-drive",
+ "google-signin",
  "icu_normalizer",
+ "md-5",
  "notes-core",
- "oo7",
  "percent-encoding",
  "roxmltree 0.20.0",
  "rusqlite",
+ "serde_json",
  "sha2 0.10.9",
  "similar",
  "tempfile",
- "tokio",
  "ureq",
 ]
 
@@ -5135,6 +5170,14 @@ dependencies = [
  "memmap2 0.9.11",
  "smithay-client-toolkit",
  "tiny-skia 0.12.0",
+]
+
+[[package]]
+name = "search-provider"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "zbus 5.19.0",
 ]
 
 [[package]]

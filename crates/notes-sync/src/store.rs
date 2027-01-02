@@ -13,7 +13,7 @@ use crate::provider::Entry;
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 /// How long both inputs of a merge are kept.
 pub const HISTORY_DAYS: i64 = 30;
@@ -140,6 +140,17 @@ fn unpack(bytes: &[u8]) -> Vec<u8> {
 
 fn unpack_text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&unpack(bytes)).into_owned()
+}
+
+/// The files holding the other version of a clash that is not settled, read from the database at `path` without
+/// changing it. None when there is no such database.
+pub fn conflict_copies(path: &Path) -> Vec<String> {
+    let read = || -> Result<Vec<String>> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut st = conn.prepare("SELECT copy FROM conflicts WHERE copy IS NOT NULL")?;
+        st.query_map([], |r| r.get(0))?.collect()
+    };
+    read().unwrap_or_default()
 }
 
 impl Store {
@@ -439,6 +450,24 @@ impl Store {
         self.conn
             .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
             .optional()
+    }
+
+    /// The entries whose key starts with `prefix`, as the rest of the key and the value.
+    pub fn meta_under(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let mut q = self
+            .conn
+            .prepare("SELECT substr(key, ?2), value FROM meta WHERE substr(key, 1, ?2 - 1) = ?1")?;
+        let from = prefix.chars().count() + 1;
+        let rows = q.query_map(params![prefix, from as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    pub fn clear_meta_under(&self, prefix: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM meta WHERE substr(key, 1, ?2) = ?1",
+            params![prefix, prefix.chars().count() as i64],
+        )?;
+        Ok(())
     }
 
     pub fn set_meta(&self, key: &str, value: Option<&str>) -> Result<()> {

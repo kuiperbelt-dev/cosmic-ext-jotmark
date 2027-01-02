@@ -33,11 +33,13 @@ A JSON object in UTF-8, at most 64 KiB, of type `application/vnd.kuiperbelt.scra
 | `Button` | `id`, `label`; `icon`, a name from the icon theme that says the same, optional: a host may show it with the label as the tooltip |
 | `DateTimeInput` | `id`, `label`, `value` (a time, below) |
 | `Image` | `data` (a PNG or JPEG file in base64), `alt` (what a screen reader says; required) |
-| `Progress` | `label`; `value` from 0 to 1, left out when unknown; `ends`, an exact moment, optional; `state`: `running`, `paused`, `done` or `failed` |
+| `Progress` | `label`; `value` from 0 to 1, left out when unknown; `ends`, an exact moment, optional; `state`: `running`, `paused`, `done` or `failed`; `id` and `length`, optional (below) |
 
 The whole card, picture included, stays within 64 KiB. That leaves about 47 KiB for the picture's own file: a thumbnail, not the scan itself.
 
 A host counts down to `ends` by itself, so an owner sends a change when `value`, `state` or `ends` changes, not every second. In words: `62%, 14 minutes left`.
+
+A `Progress` with an `id` can be moved by the person, as in a recording: the host calls `Run` with that id and the new position, a `d` from 0 to 1. `length` is the whole thing in whole seconds, so that a host can say the time at a position. A `length` a reader cannot read is ignored, and the rest of the part stays. Without an `id` the progress is only shown.
 
 `title`, every `label`, `value` and `alt` are one line: a reader turns control characters into spaces. It drops the marks that turn the direction of text (U+202A to U+202E, U+2066 to U+2069) from all words. An `icon` with a `/` in it is no name and is skipped, so a card never makes a host open a file.
 
@@ -93,7 +95,7 @@ An app answers the calls that make sense for it, and `NotOffered` to the others.
 
 - An owner takes its names without letting others replace it, so no other program can answer in its place while it runs.
 - A call an owner does not know at all comes back as the bus's own `UnknownMethod`. A host treats that as `NotOffered`.
-- `Show` takes `activation-token` in the platform data, and `Run` takes no value or one, both as in `org.freedesktop.Application`. A check box takes `b`, a choice `s`, a button nothing, a `DateTimeInput` `s` in one of the three time forms.
+- `Show` takes `activation-token` in the platform data, and `Run` takes no value or one, both as in `org.freedesktop.Application`. A check box takes `b`, a choice `s`, a button nothing, a `DateTimeInput` `s` in one of the three time forms, a `Progress` with an `id` `d` from 0 to 1. A number that is not from 0 to 1, NaN and infinity included, is refused like an action the card does not offer.
 - The owner refuses an action its current card does not offer.
 - After every `Run` that went well the owner sends `Changed`, even for an equal card, so a host that already drew the new state is put right. Otherwise it is sent only when the card differs.
 - `List` takes `text` (`s`, words to look for), `type` (`s`, a MIME type), `selected` (`b`, only what is selected in the app's window) and `limit` (`u`). The owner refuses a key it does not know, since leaving it out would give more than was asked for. Each card has its link; a thing that cannot have one, or whose card is too big, is left out.

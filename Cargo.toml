@@ -1,13 +1,13 @@
 [package]
 name = "cosmic-ext-jotmark"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Jotmark, a notes app for the COSMIC desktop that keeps Markdown files"
 repository = "https://github.com/kuiperbelt-dev/cosmic-ext-jotmark"
 
 [workspace]
-members = ["crates/cosmic-shortcuts", "crates/notes-core", "crates/notes-sync"]
+members = ["crates/cosmic-shortcuts", "crates/notes-core", "crates/notes-sync", "crates/search-provider"]
 # Copied code is tested where it is kept, not here.
 exclude = ["vendor"]
 
@@ -16,9 +16,12 @@ percent-encoding = "2"
 dirs = "7"
 notes-core = { path = "crates/notes-core" }
 notes-sync = { path = "crates/notes-sync" }
+google-signin = { path = "vendor/google-signin" }
+google-drive = { path = "vendor/google-drive" }
 cosmic-shortcuts = { path = "crates/cosmic-shortcuts" }
+search-provider = { path = "crates/search-provider" }
 cosmic-ext-markdown = { path = "vendor/cosmic-ext-markdown" }
-cosmic-ext-parts = { path = "vendor/cosmic-ext-parts" }
+cosmic-ext-parts = { path = "vendor/cosmic-ext-parts", features = ["clipboard"] }
 cosmic-ext-new-id = { path = "vendor/cosmic-ext-parts/new-id" }
 # Lines for the system log.
 cosmic-ext-log = { path = "vendor/cosmic-ext-parts/log" }
@@ -43,6 +46,7 @@ zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]
 base64 = "0.22"
+md-5 = "0.11"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
 tempfile = "3"
 cosmic-ext-parts = { path = "vendor/cosmic-ext-parts", features = ["screen"] }

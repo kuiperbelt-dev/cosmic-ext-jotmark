@@ -1,4 +1,4 @@
-//! Where the pointer is when the right button goes down, in the wrapped area. A row under it may keep pointer
+//! Where the pointer is when the left or right button goes down, in the wrapped area: a menu opens there. A row under it may keep pointer
 //! movement to itself for dragging, so this reads it from the press.
 
 use cosmic::iced::advanced::widget::{Operation, Tree, Widget};
@@ -91,7 +91,9 @@ impl<Message> Widget<Message, Theme, Renderer> for PressProbe<'_, Message> {
         // Said before the content hears of the press, so what it asks for finds the place already known.
         if matches!(
             event,
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
+            Event::Mouse(mouse::Event::ButtonPressed(
+                mouse::Button::Left | mouse::Button::Right
+            ))
         ) && let Some(at) = cursor.position_in(layout.bounds())
         {
             shell.publish((self.on_press)(at));

@@ -138,6 +138,15 @@ fn civil(at: jiff::civil::DateTime) -> Option<chrono::NaiveDateTime> {
         .and_hms_opt(at.hour() as u32, at.minute() as u32, at.second() as u32)
 }
 
+/// `3:42`, or `1:02:07`.
+fn clock(seconds: u64) -> String {
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    match h {
+        0 => format!("{m}:{s:02}"),
+        _ => format!("{h}:{m:02}:{s:02}"),
+    }
+}
+
 /// The card's time, for its one line: the first one, whether or not it can be changed.
 fn card_time(card: &Card) -> Option<&When> {
     card.parts.iter().find_map(|p| match p {
@@ -472,13 +481,43 @@ pub fn view<'a>(
                 value,
                 ends,
                 state,
+                id,
+                length,
             } => {
                 let done = (*state == State::Done).then_some(1.0);
-                let bar = value
-                    .map(|v| v as f32)
-                    .or(done)
-                    .map(|v| widget::progress_bar::determinate_linear(v).width(Length::Fill));
-                let words = progress_text(*value, *ends, *state, now);
+                let movable = id.as_ref().filter(|_| live);
+                let dragged = movable.and_then(|id| things.cards.dragged(link, id));
+                let at = dragged.or(*value);
+                let flat =
+                    |v: f64| widget::progress_bar::determinate_linear(v as f32).width(Length::Fill);
+                let bar: Option<Element<'a, Message>> = match (movable, at) {
+                    (Some(id), Some(at)) => {
+                        let (link, id) = (link.clone(), id.clone());
+                        // A second in a long thing, and never a coarser step than a thousandth.
+                        let step = length.map_or(0.001, |l| (1.0 / l.max(1) as f64).min(0.001));
+                        Some(
+                            widget::slider(0.0..=1.0, at, move |to| {
+                                Message::Scrap(ScrapMsg::Seeking(link.clone(), id.clone(), to))
+                            })
+                            .step(step)
+                            .on_release(Message::Scrap(ScrapMsg::Seek))
+                            .height(sp.space_l)
+                            .into(),
+                        )
+                    }
+                    // As high as the one that can be moved, so nothing shifts while the app is away.
+                    _ if id.is_some() => at.map(|v| {
+                        container(flat(v))
+                            .center_y(Length::Fixed(sp.space_l.into()))
+                            .into()
+                    }),
+                    _ => at.or(done).map(|v| flat(v).into()),
+                };
+                // While dragging: the time under the pointer, when the length says it.
+                let words = match (dragged, length) {
+                    (Some(to), Some(length)) => clock((to * *length as f64) as u64),
+                    _ => progress_text(at, *ends, *state, now),
+                };
                 column::with_capacity(2)
                     .spacing(sp.space_xxxs)
                     .push(labeled(label, words))

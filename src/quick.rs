@@ -2,7 +2,8 @@
 //! It runs as its own process and writes only that one new file, so it can be open next to the main window.
 
 use cosmic_ext_log::{debug, error};
-use std::path::PathBuf;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -98,11 +99,7 @@ pub fn run(vault: PathBuf) -> cosmic::iced::Result {
 impl QuickNote {
     /// Writes the note. An empty one writes nothing and counts as done.
     fn save(&mut self) -> bool {
-        // Read now: the folder may have been renamed while the window was open.
-        let config = Config::load();
-        let folder = config.quick_folder(&self.vault);
-        match notes_core::quick::save(&self.vault, folder, &self.text.content.text(), Local::now())
-        {
+        match write(&self.vault, &self.text.content.text()) {
             Ok(saved) => {
                 if saved.is_some() {
                     debug!("notes", "a quick note was saved");
@@ -164,12 +161,62 @@ impl Drop for QuickNote {
     }
 }
 
+/// Writes `text` as a new note where Quick Note saves, and returns its path below `vault`.
+fn write(vault: &Path, text: &str) -> io::Result<Option<String>> {
+    // Read at each save: the folder may have been renamed while a window was open.
+    let config = Config::load();
+    notes_core::quick::save(vault, config.quick_folder(vault), text, Local::now())
+}
+
+/// Makes a new user's notes folder, when `vault` is that folder.
+fn make_first_folder(vault: &Path) {
+    let mut config = Config::load();
+    if config.make_first_folder(vault)
+        && let Some(h) = crate::settings::handle()
+    {
+        use cosmic::cosmic_config::CosmicConfigEntry;
+        let _ = config.write_entry(&h);
+    }
+}
+
+/// `add`: saves the words, or all of standard input when there are none, as Quick Note saves its text. Returns the
+/// note's path, or why there is no note.
+pub fn add(vault: &Path, words: &[String]) -> Result<PathBuf, String> {
+    crate::fl::init();
+    let text = if words.is_empty() {
+        let mut all = Vec::new();
+        io::stdin()
+            .read_to_end(&mut all)
+            .map_err(|e| fl!("not-saved", why = e.to_string()))?;
+        String::from_utf8(all).map_err(|_| fl!("add-not-text"))?
+    } else {
+        words.join(" ")
+    };
+    let text = clean(text);
+    if text.trim().is_empty() {
+        return Err(fl!("add-empty"));
+    }
+    make_first_folder(vault);
+    match write(vault, &text) {
+        Ok(Some(rel)) => {
+            let note = vault.join(rel);
+            Ok(std::path::absolute(&note).unwrap_or(note))
+        }
+        Ok(None) => Err(fl!("add-empty")),
+        Err(e) => Err(match Why::of(&e) {
+            // The window's line for this says that the text is still there.
+            Why::Other(said) => fl!("not-saved", why = said),
+            why => why.line(),
+        }),
+    }
+}
+
 pub(crate) fn drafts_dir() -> Option<PathBuf> {
     Some(crate::state_dir()?.join("drafts"))
 }
 
 /// Saves the quick notes an earlier window could not. Returns whether there were any.
-pub fn recover(vault: &std::path::Path) -> bool {
+pub fn recover(vault: &Path) -> bool {
     let config = Config::load();
     let folder = config.quick_folder(vault);
     let n = drafts_dir().map_or(0, |d| {
@@ -221,13 +268,7 @@ impl Application for QuickNote {
         core.set_header_title(fl!("quick-note"));
         core.window.show_maximize = false;
         core.window.show_minimize = false;
-        let mut config = Config::load();
-        if config.make_first_folder(&vault)
-            && let Some(h) = crate::settings::handle()
-        {
-            use cosmic::cosmic_config::CosmicConfigEntry;
-            let _ = config.write_entry(&h);
-        }
+        make_first_folder(&vault);
         recover(&vault);
         let editor_id = widget::Id::new("notes-quick-editor");
         let focus = widget::text_input::focus(editor_id.clone());
@@ -572,6 +613,7 @@ mod tests {
         let flags = crate::app::Cli {
             flags: crate::app::Flags {
                 vault: d.path().to_path_buf(),
+                ask: None,
             },
         };
         let (main, _) = crate::app::App::init(Core::default(), flags);

@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use cosmic_ext_jotmark::carried::{load_password, remove_password};
-use notes_sync::secret;
+use google_drive::secret;
 
 const OLD: &str = "io.github.prestonbrown.cosmic_ext_jotmark";
 const NEW: &str = "dev.kuiperbelt.Jotmark";

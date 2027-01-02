@@ -187,6 +187,7 @@ fn menu_of<'a>(app: &'a App, target: &MenuTarget) -> Element<'a, Message> {
                     fl!("move-to"),
                     msg(FolderMsg::AskMove(MoveWhat::Note(rel.clone()))),
                 ))
+                .push(pick(fl!("menu-tags"), Message::AskTags))
                 .push(pick(fl!("delete-note"), Message::DeleteNote))
                 .push(widget::divider::horizontal::default())
                 .push(crate::colors::swatches(app, |m| {

@@ -3,6 +3,7 @@
 
 use cosmic_ext_log::{debug, error, warning};
 use std::borrow::Cow;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use cosmic::app::Task;
 use cosmic::cosmic_config::CosmicConfigEntry;
@@ -84,7 +85,7 @@ pub enum FolderMsg {
 #[derive(Clone, Debug)]
 pub struct NoteDrag(pub String);
 
-const NOTE_MIME: &str = "application/x-jotmark-note";
+pub const NOTE_MIME: &str = "application/x-jotmark-note";
 
 impl AsMimeTypes for NoteDrag {
     fn available(&self) -> Cow<'static, [String]> {
@@ -93,6 +94,38 @@ impl AsMimeTypes for NoteDrag {
 
     fn as_bytes(&self, mime_type: &str) -> Option<Cow<'static, [u8]>> {
         (mime_type == NOTE_MIME).then(|| Cow::Owned(self.0.clone().into_bytes()))
+    }
+}
+
+/// A note on its way out of the list: its path for the window itself, and its text for other programs. The text is
+/// put there when the drag begins, see [`App::text_out`].
+#[derive(Clone)]
+pub struct NoteOut {
+    pub rel: String,
+    pub text: Arc<Mutex<String>>,
+}
+
+const MARKDOWN: &str = "text/markdown";
+const PLAIN: [&str; 3] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
+
+impl AsMimeTypes for NoteOut {
+    // The richest first, and all of them from the start: the text is not there yet when the drag begins.
+    fn available(&self) -> Cow<'static, [String]> {
+        [NOTE_MIME, MARKDOWN]
+            .into_iter()
+            .chain(PLAIN)
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn as_bytes(&self, mime_type: &str) -> Option<Cow<'static, [u8]>> {
+        let text = || self.text.lock().unwrap_or_else(PoisonError::into_inner);
+        let bytes = match mime_type {
+            NOTE_MIME => self.rel.clone(),
+            m if m == MARKDOWN || PLAIN.contains(&m) => text().clone(),
+            _ => return None,
+        };
+        Some(Cow::Owned(bytes.into_bytes()))
     }
 }
 
@@ -110,6 +143,27 @@ impl TryFrom<(Vec<u8>, String)> for NoteDrag {
             return Err(());
         }
         String::from_utf8(data).map(NoteDrag).map_err(|_| ())
+    }
+}
+
+impl App {
+    /// Puts the note's text where the drag that has begun finds it: what the editor holds for a note that is open
+    /// or not saved, else what the folder has. An empty note gives its title.
+    fn text_out(&mut self, rel: &str) {
+        let mut open = self.desk.unsaved().chain(self.desk.get());
+        let text = match open.find(|o| o.rel == rel) {
+            Some(o) => o.text.body(),
+            None => self.vault().note(rel).map_or("", |n| n.body()).to_string(),
+        };
+        let text = match self.vault().note(rel) {
+            Some(note) if text.trim().is_empty() => note.title.clone(),
+            _ => text,
+        };
+        *self
+            .x
+            .text_out
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = text;
     }
 }
 
@@ -192,6 +246,7 @@ impl App {
             FolderMsg::CloseMenu => self.x.menu = None,
             FolderMsg::Pointer(at) => self.x.pointer = at,
             FolderMsg::Dragged(rel) => {
+                self.text_out(&rel);
                 self.begin(Slow::Drag, &rel);
                 self.drag_began(&rel);
             }

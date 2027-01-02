@@ -8,7 +8,7 @@ use cosmic::widget::{self, button, column, container, icon, row, text};
 use cosmic::{Element, theme};
 use notes_core::{Block, Note};
 
-use crate::app::{App, Message};
+use crate::app::{App, FolderMsg, MenuTarget, Message};
 use crate::cut_text::{CutText, LINE};
 use crate::fl;
 use crate::frame::{Cut, Frame};
@@ -26,6 +26,8 @@ const LEAST_BOXES: usize = 3;
 /// How much of a note is read for its card.
 const READ_LINES: usize = 60;
 const READ_BYTES: usize = 4000;
+/// The width and height of the button for a card's menu.
+const MORE: f32 = 28.0;
 /// The widest the large card gets.
 pub const LARGE_W: f32 = 720.0;
 /// The writing room of a large card with little in it.
@@ -336,6 +338,16 @@ fn footer(app: &App, note: &Note) -> Option<Element<'static, Message>> {
     Some(line.into())
 }
 
+/// The button for a card's menu, the same one a right click opens.
+fn more(rel: &str) -> Element<'static, Message> {
+    let menu = FolderMsg::Menu(MenuTarget::Note(rel.to_string()));
+    button::icon(icon::from_name("view-more-symbolic").size(16))
+        .padding((MORE - 16.0) / 2.0)
+        .tooltip(fl!("note-more"))
+        .on_press(Message::Folder(menu))
+        .into()
+}
+
 /// The card of the note `rel`, with the menu and the drag of a list row.
 pub fn card(app: &App, rel: &str) -> Element<'static, Message> {
     let sp = theme::spacing();
@@ -376,6 +388,7 @@ pub fn card(app: &App, rel: &str) -> Element<'static, Message> {
     }
     head = head.push(CutText::new([(title.clone(), cosmic::font::bold())], 2));
     head = head.push_maybe(after);
+    head = head.push(widget::space::horizontal().width(Length::Fixed(MORE)));
 
     let foot = note.and_then(|n| footer(app, n));
     let has_picture = shown.picture.is_some();
@@ -405,7 +418,15 @@ pub fn card(app: &App, rel: &str) -> Element<'static, Message> {
         .class(card_style(selected))
         .on_press(Message::Select(rel.to_string()))
         .into();
-    let card = Frame::new(card, selected, note.and_then(|n| n.color)).into();
+    let top = f32::from(sp.space_s) + (LINE - MORE) / 2.0;
+    let top = if has_picture {
+        top + picture_height()
+    } else {
+        top
+    };
+    let card = Frame::new(card, selected, note.and_then(|n| n.color))
+        .more(more(rel), top, sp.space_xxs.into())
+        .into();
     crate::view::as_row(app, rel, title, card)
 }
 
@@ -461,21 +482,22 @@ pub fn page(app: &App) -> Element<'_, Message> {
         top = top.push(crate::panels::quick_key_offer());
     }
     if app.listed_nothing() {
-        return top
+        let page = top
             .push(crate::view::empty_list(app))
             .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
+            .height(Length::Fill);
+        return crate::view::takes_drops(app, page.into());
     }
     let grid = container(Grid::new(app)).padding([0, sp.space_s, sp.space_s, sp.space_s]);
     let cards = widget::scrollable(grid)
         .id(app.list_id.clone())
         .width(Length::Fill)
         .height(Length::Fill);
-    top.push(crate::sorting::area(cards))
+    let page = top
+        .push(crate::sorting::area(cards))
         .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        .height(Length::Fill);
+    crate::view::takes_drops(app, page.into())
 }
 
 /// `under` dimmed, with the open note large over it.
@@ -494,7 +516,14 @@ pub fn large<'a>(under: Element<'a, Message>, note: Element<'a, Message>) -> Ele
             }
         }));
     let beside = widget::mouse_area(dim).on_press(Message::CloseCard);
-    let boxed = container(opaque(container(note).max_width(LARGE_W)))
+    // `opaque` around the note would hide its drop target: it does not pass drag destinations on.
+    let shield = opaque(
+        widget::space::Space::new()
+            .width(Length::Fill)
+            .height(Length::Fill),
+    );
+    let sheet = container(stack![note].push_under(shield)).max_width(LARGE_W);
+    let boxed = container(sheet)
         .center(Length::Fill)
         .padding([sp.space_l, sp.space_xl]);
     stack![under, opaque(beside), boxed].into()

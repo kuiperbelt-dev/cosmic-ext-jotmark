@@ -28,6 +28,11 @@ icon-dst := base-dir / 'share' / 'icons' / 'hicolor' / 'scalable' / 'apps' / (AP
 icon-symbolic-src := 'res' / (APPID + '-symbolic.svg')
 icon-symbolic-dst := base-dir / 'share' / 'icons' / 'hicolor' / 'symbolic' / 'apps' / (APPID + '-symbolic.svg')
 
+provider-src := 'res' / (APPID + '.search-provider.ini')
+provider-dst := base-dir / 'share' / 'gnome-shell' / 'search-providers' / (APPID + '.search-provider.ini')
+service-src := 'res' / (APPID + '.SearchProvider.service')
+service-dst := base-dir / 'share' / 'dbus-1' / 'services' / (APPID + '.SearchProvider.service')
+
 default: build-release
 
 clean:
@@ -61,9 +66,13 @@ install:
     install -Dm0644 {{man-src}} {{man-dst}}
     install -Dm0644 {{icon-src}} {{icon-dst}}
     install -Dm0644 {{icon-symbolic-src}} {{icon-symbolic-dst}}
+    install -Dm0644 {{provider-src}} {{provider-dst}}
+    install -Dm0644 {{service-src}} {{service-dst}}
+    # The bus wants the whole path of the program.
+    sed -i 's|^Exec=/usr/|Exec={{prefix}}/|' {{service-dst}}
 
 uninstall:
-    rm -f {{bin-dst}} {{desktop-dst}} {{before-dst}} {{metainfo-dst}} {{man-dst}} {{icon-dst}} {{icon-symbolic-dst}}
+    rm -f {{bin-dst}} {{desktop-dst}} {{before-dst}} {{metainfo-dst}} {{man-dst}} {{icon-dst}} {{icon-symbolic-dst}} {{provider-dst}} {{service-dst}}
 
 vendor:
     #!/usr/bin/env bash

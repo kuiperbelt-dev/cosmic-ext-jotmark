@@ -1,0 +1,19 @@
+[package]
+name = "google-drive"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "An app's own folder in Google Drive: calls with retries, checked uploads, revisions, and the keyring"
+
+[dependencies]
+google-signin = { path = "../google-signin" }
+md-5 = "0.11"
+oo7 = { version = "0.7", default-features = false, features = ["tokio", "native_crypto"] }
+percent-encoding = "2"
+serde_json = "1"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+
+[dev-dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "time"] }

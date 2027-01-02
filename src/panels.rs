@@ -1,4 +1,4 @@
-//! Smaller panels: the rename dialog, the tag strip under the toolbar and the Recently deleted list and pane.
+//! Smaller panels: the dialogs for a name and for tags, the tag strip under the toolbar and the Recently deleted list and pane.
 
 use cosmic::iced::{Alignment, Length};
 use cosmic::widget::{self, button, column, container, icon, row, text};
@@ -12,6 +12,9 @@ use crate::keymap;
 use crate::listing;
 use crate::rich;
 use crate::view::{muted, one_line};
+
+/// The most height the tags of the dialog take before they scroll.
+const TAGS_H: f32 = 240.0;
 
 /// Asked when the window is to close and some text can neither be saved nor kept.
 pub fn unsaved_dialog(app: &App) -> Option<Element<'_, Message>> {
@@ -56,6 +59,56 @@ pub fn rename_dialog(app: &App) -> Option<Element<'_, Message>> {
             .control(body)
             .primary_action(button::suggested(fl!("rename")).on_press(Message::RenameSubmit))
             .secondary_action(button::standard(fl!("cancel")).on_press(Message::RenameCancel))
+            .into(),
+    )
+}
+
+/// The tags of the marked note, without opening it: every tag in use to switch on or off, and a field for a new one.
+pub fn tags_dialog(app: &App) -> Option<Element<'_, Message>> {
+    let mut all = app.x.tags_ask.clone()?;
+    let title = app.vault().note(app.open_rel()?)?.title.clone();
+    let sp = theme::spacing();
+    let (front, inline) = app.open_tags();
+    for t in front.iter().chain(&inline) {
+        if !all.contains(t) {
+            all.push(t.clone());
+        }
+    }
+    let chips = all.into_iter().map(|t| {
+        let label = format!("#{t}");
+        // A tag written in the text goes only with the text.
+        if inline.contains(&t) {
+            return widget::tooltip(
+                button::suggested(label),
+                text::caption(fl!("tag-in-text")),
+                widget::tooltip::Position::Top,
+            )
+            .into();
+        }
+        let chip = if front.contains(&t) {
+            button::suggested(label)
+        } else {
+            button::standard(label)
+        };
+        chip.on_press(Message::TagSwitch(t)).into()
+    });
+    let chips: Vec<Element<'_, Message>> = chips.collect();
+    let input = widget::text_input(fl!("tag-add"), app.x.tag_input.as_str())
+        .id(app.x.tag_id.clone())
+        .on_input(Message::TagInput)
+        .on_submit(|_| Message::TagAdd);
+    let mut body = column::with_capacity(2).spacing(sp.space_s).push(input);
+    if !chips.is_empty() {
+        let line = widget::flex_row(chips).spacing(sp.space_xxs);
+        // The scroll bar stands beside the tags.
+        let line = container(line).padding([0, sp.space_s, 0, 0]);
+        body = body.push(container(widget::scrollable(line)).max_height(TAGS_H));
+    }
+    Some(
+        widget::dialog()
+            .title(fl!("tags-title", name = title))
+            .control(body)
+            .primary_action(button::suggested(fl!("done")).on_press(Message::TagsDone))
             .into(),
     )
 }
@@ -145,7 +198,7 @@ pub fn trash_list(app: &App) -> Element<'_, Message> {
     let mut col = column::with_capacity(n + 2).spacing(sp.space_xxxs);
     col = col.push(container(head).padding([sp.space_xs, sp.space_s]));
     if n == 0 {
-        let page = empty::page("user-trash-symbolic", fl!("trash-none"));
+        let page = empty::page("edit-delete-symbolic", fl!("trash-none"));
         return col.push(page.view()).height(Length::Fill).into();
     } else {
         let empty = button::standard(fl!("trash-empty")).on_press(Message::TrashAskEmpty);
@@ -196,7 +249,7 @@ pub fn trash_pane(app: &App) -> Element<'_, Message> {
         if app.x.trash.is_empty() {
             return widget::space::horizontal().into();
         }
-        return empty::page("user-trash-symbolic", fl!("trash-pick")).view();
+        return empty::page("edit-delete-symbolic", fl!("trash-pick")).view();
     };
     let mut bar = row::with_capacity(5)
         .spacing(sp.space_xs)

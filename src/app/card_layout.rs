@@ -1,8 +1,9 @@
 //! The card layout in the window's state: which layout is up, the large card, and the small pictures of the cards.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cosmic::app::Task;
 use cosmic::widget::image::Handle;
@@ -24,11 +25,17 @@ const SMALL: (u32, u32) = (480, 256);
 pub struct CardPictures {
     /// By note folder and name. `None` for a picture that is not there or cannot be read.
     ready: HashMap<u64, Option<Handle>>,
+    /// The file names of `ready` and `reading`.
+    names: HashMap<u64, OsString>,
+    /// Keys whose file changed since its reading began. The card keeps the picture it has until the new one is read.
+    stale: HashSet<u64>,
     /// The keys of `ready`, the longest unused first.
     used: Vec<u64>,
     reading: HashSet<u64>,
     /// The notes whose cards are built.
     shown: Vec<String>,
+    /// The state of the notes the pictures were last asked for.
+    revision: u64,
     /// Goes up with every picture that arrives.
     pub changes: u64,
     /// Goes up when the notes folder is another one.
@@ -68,6 +75,28 @@ impl CardPictures {
             } else {
                 let old = self.used.remove(i);
                 self.ready.remove(&old);
+                self.stale.remove(&old);
+                if !self.reading.contains(&old) {
+                    self.names.remove(&old);
+                }
+            }
+        }
+    }
+
+    /// Files in the notes folder changed: their pictures are read again, and those that were not there are looked for,
+    /// unless only notes changed.
+    fn files_changed(&mut self, paths: &[PathBuf]) {
+        let others = paths
+            .iter()
+            .any(|p| p.extension().is_none_or(|e| !e.eq_ignore_ascii_case("md")));
+        for (key, name) in &self.names {
+            let missing = others && matches!(self.ready.get(key), Some(None));
+            if missing
+                || paths
+                    .iter()
+                    .any(|p| p.file_name() == Some(name.as_os_str()))
+            {
+                self.stale.insert(*key);
             }
         }
     }
@@ -97,13 +126,11 @@ fn writes(action: MenuAction) -> bool {
     use MenuAction as M;
     matches!(
         action,
-        M::Paste
-            | M::PasteCard
+        M::PasteCard
             | M::Redo
             | M::InsertLink
             | M::InsertImage
             | M::Checklist
-            | M::Tags
             | M::Color
             | M::Format(_)
             | M::Cut
@@ -218,6 +245,21 @@ impl App {
         self.read_card_pictures()
     }
 
+    /// The notes changed: a card on show may have another picture than before.
+    pub(super) fn look_at_card_pictures(&mut self) -> Task<Message> {
+        let revision = self.vault.revision();
+        if !self.cards_view() || self.x.card_pictures.revision == revision {
+            return Task::none();
+        }
+        self.x.card_pictures.revision = revision;
+        self.read_card_pictures()
+    }
+
+    pub(super) fn picture_files_changed(&mut self, paths: &[PathBuf]) -> Task<Message> {
+        self.x.card_pictures.files_changed(paths);
+        self.read_card_pictures()
+    }
+
     /// The pictures of the built cards: key, note and name.
     fn wanted_pictures(&self) -> Vec<(u64, String, String)> {
         let shown = self.x.card_pictures.shown.iter();
@@ -237,8 +279,13 @@ impl App {
             if pictures.reading.len() >= AT_ONCE {
                 break;
             }
-            if pictures.ready.contains_key(&key) || !pictures.reading.insert(key) {
+            let known = pictures.ready.contains_key(&key) && !pictures.stale.contains(&key);
+            if known || !pictures.reading.insert(key) {
                 continue;
+            }
+            pictures.stale.remove(&key);
+            if let Some(name) = Path::new(&target).file_name() {
+                pictures.names.insert(key, name.to_owned());
             }
             let epoch = pictures.epoch;
             let search = self.vault.attachment_search(&rel, &target);

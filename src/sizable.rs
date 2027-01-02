@@ -1,4 +1,4 @@
-//! A picture of a note that is made larger or smaller by its lower right corner.
+//! A picture of a note: a double click opens it, and its lower right corner makes it larger or smaller.
 
 use cosmic::iced::advanced::mouse::{Click, click};
 use cosmic::iced::advanced::widget::{Tree, Widget, tree};
@@ -10,6 +10,7 @@ use cosmic::iced::{
     touch, window,
 };
 use cosmic::{Element, Renderer, Theme, widget};
+use cosmic_ext_parts::transfer::{self, Load};
 
 /// The narrowest a picture is dragged.
 const LEAST: f32 = 48.0;
@@ -29,6 +30,7 @@ pub struct Sizable<'a, Message> {
     handle: Handle,
     width: Option<u32>,
     on_size: Option<OnSize<'a, Message>>,
+    on_open: Option<Message>,
 }
 
 impl<'a, Message: 'a> Sizable<'a, Message> {
@@ -44,12 +46,38 @@ impl<'a, Message: 'a> Sizable<'a, Message> {
             handle: handle.clone(),
             width,
             on_size: None,
+            on_open: None,
         }
     }
 
     /// Lets the picture be dragged. Sends the new width once the drag has ended, `None` for its own size.
     pub fn on_size(mut self, f: impl Fn(Option<u32>) -> Message + 'a) -> Self {
         self.on_size = Some(Box::new(f));
+        self
+    }
+
+    /// Lets the picture be dragged out of `window` by anything but its corner, as soon as a press moves. `unselect` is
+    /// sent as the drag starts, for a picture in a text, which has followed the press that far.
+    pub fn on_drag(
+        mut self,
+        window: Option<window::Id>,
+        unselect: Option<Message>,
+        load: impl Fn() -> Option<Load> + 'a,
+    ) -> Self
+    where
+        Message: Clone + 'static,
+    {
+        let source = transfer::source(self.picture, window, load).at_once();
+        self.picture = match unselect {
+            Some(message) => source.on_start(message).into(),
+            None => source.into(),
+        };
+        self
+    }
+
+    /// Sent for a double click anywhere on the picture but the corner that drags it.
+    pub fn on_open(mut self, message: Message) -> Self {
+        self.on_open = Some(message);
         self
     }
 }
@@ -88,6 +116,11 @@ struct State {
     drag: Option<Drag>,
     over: bool,
     click: Option<Click>,
+    /// The last press beside the corner, and whether the release after it is the end of a double click.
+    body_click: Option<Click>,
+    opened: bool,
+    /// A press beside the corner is held: the one that may become a drag out.
+    held: bool,
     /// The width of the picture by itself in the room it has, and the room.
     own: f32,
     most: f32,
@@ -104,7 +137,7 @@ fn corner(bounds: Rectangle, side: f32) -> Rectangle {
     )
 }
 
-impl<Message> Widget<Message, Theme, Renderer> for Sizable<'_, Message> {
+impl<Message: Clone> Widget<Message, Theme, Renderer> for Sizable<'_, Message> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
@@ -158,16 +191,78 @@ impl<Message> Widget<Message, Theme, Renderer> for Sizable<'_, Message> {
         event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
-        _renderer: &Renderer,
-        _clipboard: &mut dyn Clipboard,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) {
+        let state = tree.state.downcast_mut::<State>();
+        let bounds = layout.bounds();
+        let pressed = matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+        );
+        if pressed {
+            let beside = |at| !(self.on_size.is_some() && corner(bounds, PRESS).contains(at));
+            state.held = cursor.position_over(bounds).is_some_and(beside);
+        }
+        // What the drag out begins in hears of such a press alone, so that resizing never becomes one.
+        if state.held
+            && let Some(inner) = layout.children().next()
+        {
+            let inner = inner.with_virtual_offset(layout.virtual_offset());
+            self.picture.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                inner,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        }
+        if matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+        ) {
+            state.held = false;
+        }
+        if let Some(on_open) = &self.on_open {
+            match event {
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                | Event::Touch(touch::Event::FingerPressed { .. }) => {
+                    let beside = cursor.position().filter(|at| {
+                        bounds.contains(*at)
+                            && !(self.on_size.is_some() && corner(bounds, PRESS).contains(*at))
+                    });
+                    state.opened = false;
+                    if let Some(at) = beside {
+                        // The first press is left to what the picture is in.
+                        let click = Click::new(at, mouse::Button::Left, state.body_click);
+                        state.body_click = Some(click);
+                        if click.kind() == click::Kind::Double {
+                            state.opened = true;
+                            shell.publish(on_open.clone());
+                            shell.capture_event();
+                            return;
+                        }
+                    }
+                }
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                | Event::Touch(touch::Event::FingerLifted { .. })
+                    if state.opened =>
+                {
+                    state.opened = false;
+                    shell.capture_event();
+                    return;
+                }
+                _ => {}
+            }
+        }
         let Some(on_size) = &self.on_size else {
             return;
         };
-        let state = tree.state.downcast_mut::<State>();
-        let bounds = layout.bounds();
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
             | Event::Touch(touch::Event::FingerPressed { .. }) => {
@@ -366,7 +461,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Sizable<'_, Message> {
     }
 }
 
-impl<'a, Message: 'a> From<Sizable<'a, Message>> for Element<'a, Message> {
+impl<'a, Message: Clone + 'a> From<Sizable<'a, Message>> for Element<'a, Message> {
     fn from(sizable: Sizable<'a, Message>) -> Self {
         Element::new(sizable)
     }

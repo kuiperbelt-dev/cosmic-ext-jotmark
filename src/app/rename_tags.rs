@@ -161,6 +161,29 @@ impl App {
         }
     }
 
+    /// The dialog for the tags of the marked note, which stays closed.
+    pub(super) fn ask_tags(&mut self) -> Task<Message> {
+        if self.desk.get().is_none() {
+            return Task::none();
+        }
+        self.x.tags_open = false;
+        self.x.colors_open = false;
+        self.x.tag_input.clear();
+        let mut all: Vec<String> = self.vault.tags().into_iter().map(|(t, _)| t).collect();
+        all.sort();
+        self.x.tags_ask = Some(all);
+        super::dialogs::focus_dialog()
+    }
+
+    pub(super) fn tag_switch(&mut self, tag: String) {
+        let mut tags = self.tags_to_change();
+        match tags.iter().position(|t| *t == tag) {
+            Some(at) => drop(tags.remove(at)),
+            None => tags.push(tag),
+        }
+        self.set_tags(tags);
+    }
+
     /// The open note's own tags, for a change to them. Those that were just typed as frontmatter count.
     fn tags_to_change(&mut self) -> Vec<String> {
         let Some(o) = self.desk.get_mut() else {
@@ -173,14 +196,15 @@ impl App {
     fn set_tags(&mut self, tags: Vec<String>) {
         let Some(o) = self.desk.get_mut() else { return };
         o.doc.set_tags(&tags);
-        o.dirty = true;
-        self.save_now();
+        self.save_marks();
     }
 
     pub(super) fn tag_add(&mut self) -> Task<Message> {
         let tag = clean_tag(&self.x.tag_input);
         self.x.tag_input.clear();
         if tag.is_empty() {
+            // Enter in the empty field of the dialog is its button.
+            self.x.tags_ask = None;
             return Task::none();
         }
         let mut tags = self.tags_to_change();
@@ -238,8 +262,7 @@ impl App {
         // Put the lines back as they were written, unless the frontmatter has changed since.
         if o.doc.front() == u.after {
             o.doc.set_front(u.before);
-            o.dirty = true;
-            self.save_now();
+            self.save_marks();
         } else {
             let mut tags = o.doc.tags();
             if !tags.contains(&u.tag) {

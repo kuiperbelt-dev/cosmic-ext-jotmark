@@ -20,11 +20,13 @@ use cosmic_ext_log::{debug, info, warning};
 use cosmic_ext_parts::drawer;
 use cosmic_ext_parts::menus::Menus;
 use cosmic_ext_parts::search;
+use cosmic_ext_parts::transfer::Given;
 use notes_core::markdown;
 use notes_core::watch::Watcher;
 use notes_core::{Hit, Scope, Vault};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use crate::cli::Ask;
 use crate::keymap::keybinds;
 use crate::listing::{self, Row};
 use crate::popup::Popup;
@@ -40,11 +42,15 @@ mod blank_tests;
 #[cfg(test)]
 mod bytes_tests;
 mod card_layout;
+mod card_offer;
 mod color_ops;
 mod desk;
 #[cfg(test)]
 mod dialog_tests;
 mod dialogs;
+mod drive;
+#[cfg(test)]
+mod drive_tests;
 mod extras;
 #[cfg(test)]
 mod folder_tests;
@@ -60,10 +66,11 @@ mod lock_tests;
 #[cfg(test)]
 mod naming_tests;
 mod ops;
-mod page;
+pub(crate) mod page;
 #[cfg(test)]
 mod page_tests;
 mod paste_card;
+pub(crate) use paste_card::uri_of;
 #[cfg(test)]
 mod paste_tests;
 mod quick_key;
@@ -96,16 +103,18 @@ pub(crate) use dialogs::DIALOG_FOCUS;
 pub(crate) use dialogs::starts_on;
 use dialogs::{Keyboard, closes_something, focus_dialog, leaves_the_keyboard};
 pub use extras::Extras;
-pub use folders::{FolderEdit, FolderMsg, MenuTarget, MoveWhat, Moving, NoteDrag};
-pub use images::{ClipImage, paths_of_uri_list};
+pub use folders::{
+    FolderEdit, FolderMsg, MenuTarget, MoveWhat, Moving, NOTE_MIME, NoteDrag, NoteOut,
+};
+pub(crate) use images::picture_out;
 pub use keep_import::{ImportMsg, ImportState, Previews};
 pub use last::Gone;
 use ops::choose_vault;
 pub use page::{LinkForm, PageMsg};
 pub use paste_card::{Added, Offer};
-pub use scrap::{Clip, Ran, ScrapMsg};
+pub use scrap::{Ran, ScrapMsg};
 pub use sign_in::SignIn;
-pub use sync_ops::{Stop, SyncMsg, SyncUi};
+pub use sync_ops::{Stop, SyncMsg, SyncUi, SyncWith};
 
 pub const DEFAULT_SIZE: (f32, f32) = (1100.0, 720.0);
 /// Typing must pause this long before the note is written.
@@ -124,16 +133,7 @@ static FS_EVENTS: Mutex<Option<UnboundedReceiver<PathBuf>>> = Mutex::new(None);
 #[derive(Clone, Debug, Default)]
 pub struct Flags {
     pub vault: PathBuf,
-}
-
-/// The one command a second start hands over; it only raises the window.
-#[derive(Clone, Debug)]
-pub struct Raise;
-
-impl std::fmt::Display for Raise {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("raise")
-    }
+    pub ask: Option<Ask>,
 }
 
 pub struct Cli {
@@ -141,11 +141,20 @@ pub struct Cli {
 }
 
 impl cosmic::app::CosmicFlags for Cli {
-    type SubCommand = Raise;
+    type SubCommand = Ask;
     type Args = Vec<String>;
 
-    fn action(&self) -> Option<&Raise> {
-        None
+    fn action(&self) -> Option<&Ask> {
+        self.flags.ask.as_ref()
+    }
+
+    fn args(&self) -> Vec<&str> {
+        self.flags
+            .ask
+            .iter()
+            .flat_map(|a| a.args())
+            .map(String::as_str)
+            .collect()
     }
 }
 
@@ -269,6 +278,11 @@ pub enum Message {
     ToggleItem(usize),
     /// Show the source with the caret on this line.
     EditAt(usize),
+    /// A picture in the rich view was clicked once or for the first time of two.
+    PictureClicked(usize),
+    /// The time for a second click on a picture is up: the count of the click, its note and line.
+    PictureEdit(u32, String, usize),
+    OpenPicture(String),
     Link(Link),
     CreateNote(String),
     ToggleMarkdown,
@@ -312,6 +326,11 @@ pub enum Message {
     UndoRename(u64),
     Color(crate::colors::ColorMsg),
     ToggleTags,
+    /// Ask for the tags of the marked note, without opening it.
+    AskTags,
+    /// Switch one tag of it on or off.
+    TagSwitch(String),
+    TagsDone,
     TagInput(String),
     TagAdd,
     TagRemove(String),
@@ -319,7 +338,7 @@ pub enum Message {
     PickImage,
     /// The note a picture was asked for, and the file chosen.
     ImagePicked(String, Option<PathBuf>),
-    /// The clipboard's image (bytes and file extension), or `None` when it holds no image.
+    /// The clipboard's picture that has no name, as bytes and file extension.
     Pasted((Vec<u8>, String)),
     /// The clipboard's card: another app's thing.
     PastedCard(Vec<u8>),
@@ -329,7 +348,11 @@ pub enum Message {
     PasteSlow,
     /// What the paste of this number has come to.
     Arrived(u64, Box<Message>),
-    Dropped(Vec<PathBuf>),
+    Dropped(Given),
+    /// Let go over the cards or the list.
+    NewFromDrop(Given),
+    /// What the clipboard holds, pasted with no note open.
+    NewFromPaste(Given),
     TrashSelect(String),
     TrashRestore,
     TrashPurge,
@@ -440,7 +463,7 @@ pub struct App {
 
 /// Watches `root` and forwards the changed paths to `tx` from a thread that ends when the watcher is dropped.
 /// What a note is called that has only a picture, or only several.
-fn picture_titles() -> [String; 2] {
+pub(crate) fn picture_titles() -> [String; 2] {
     [crate::fl!("title-picture"), crate::fl!("title-pictures")]
 }
 
@@ -644,7 +667,11 @@ impl Application for App {
         } else {
             app.sync_init()
         };
-        let mut task = Task::batch([menu_actions, sync, pictures, paste_card::scan_apps()]);
+        let asked = flags
+            .flags
+            .ask
+            .map_or_else(Task::none, |a| app.show_asked(a));
+        let mut task = Task::batch([menu_actions, sync, pictures, asked, paste_card::scan_apps()]);
         if let Some(id) = app.core.main_window_id() {
             let title = app.set_window_title(crate::DISPLAY_NAME.to_string(), id);
             task = Task::batch([task, title]);
@@ -671,6 +698,13 @@ impl Application for App {
 
     fn header_end(&self) -> Vec<Element<'_, Message>> {
         view::header_end(self)
+    }
+
+    fn dbus_activation(&mut self, msg: cosmic::dbus_activation::Message) -> Task<Message> {
+        let cosmic::dbus_activation::Details::ActivateAction { action, args } = msg.msg else {
+            return Task::none();
+        };
+        Ask::read(&action, &args).map_or_else(Task::none, |a| self.show_asked(a))
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -768,7 +802,7 @@ impl Application for App {
             task = Task::batch([task, self.give_back()]);
         }
         // Any message can change which note is open or what it says.
-        task = Task::batch([task, self.want_things()]);
+        task = Task::batch([task, self.want_things(), self.look_at_card_pictures()]);
         self.desk.see_text();
         // While names are offered, what is typed belongs to the name.
         let naming = self.popup.is_some();
@@ -785,6 +819,7 @@ impl Application for App {
         crate::panels::unsaved_dialog(self)
             .or_else(|| crate::page_view::link_dialog(self))
             .or_else(|| crate::panels::rename_dialog(self))
+            .or_else(|| crate::panels::tags_dialog(self))
             .or_else(|| crate::colors::dialog(self))
             .or_else(|| crate::panels::purge_dialog(self))
             .or_else(|| crate::sync_view::sign_in_dialog(self))
@@ -912,6 +947,7 @@ impl App {
             Message::ToggleItem(line) => {
                 return self.change(|t| t.toggle_item(line));
             }
+            Message::EditAt(_) | Message::PictureClicked(_) if self.ends_a_drag() => {}
             Message::EditAt(line) => {
                 // The release that followed a click on a link in the same block is not a click on the text.
                 if self
@@ -923,6 +959,9 @@ impl App {
                 }
                 return self.edit_at(line);
             }
+            Message::PictureClicked(line) => return self.picture_clicked(line),
+            Message::PictureEdit(click, rel, line) => return self.picture_edit(click, &rel, line),
+            Message::OpenPicture(target) => return self.open_picture(&target),
             Message::Link(l) => {
                 self.x.link_clicked = Some(Instant::now());
                 return self.on_link(l);
@@ -1000,8 +1039,7 @@ impl App {
                     o.read_front();
                     let now = o.doc.pinned();
                     o.doc.set_pinned(!now);
-                    o.dirty = true;
-                    self.save_now();
+                    self.save_marks();
                 }
             }
             // The second click of a double click would take the note that has just moved up.
@@ -1025,7 +1063,10 @@ impl App {
                     return self.schedule_sync();
                 }
             }
-            Message::Fs(paths) => return self.on_fs(paths),
+            Message::Fs(paths) => {
+                let task = self.on_fs(paths.clone());
+                return Task::batch([task, self.picture_files_changed(&paths)]);
+            }
             Message::Key {
                 key,
                 physical,
@@ -1063,8 +1104,9 @@ impl App {
                 // Ctrl+V in a field of the window is for that field.
                 if action == Some(MenuAction::Paste)
                     && captured
-                    && self.has_page()
-                    && !self.writes_in_page()
+                    && (self.has_page() && !self.writes_in_page()
+                        || self.desk.get().is_none()
+                        || self.note_hidden())
                 {
                     return Task::none();
                 }
@@ -1109,6 +1151,7 @@ impl App {
                 MenuAction::Checklist => {
                     return self.on_message(Message::ToggleChecklist);
                 }
+                MenuAction::Tags if self.note_hidden() => return self.ask_tags(),
                 MenuAction::Tags if self.desk.get().is_some() => return self.toggle_tags(),
                 MenuAction::Tags => {}
                 MenuAction::Color if self.desk.get().is_some() => {
@@ -1173,6 +1216,9 @@ impl App {
             Message::UndoRename(n) => return self.undo_rename(n),
             Message::Color(m) => return self.on_color(m),
             Message::ToggleTags => return self.toggle_tags(),
+            Message::AskTags => return self.ask_tags(),
+            Message::TagSwitch(t) => self.tag_switch(t),
+            Message::TagsDone => self.x.tags_ask = None,
             Message::TagInput(t) => self.x.tag_input = t,
             Message::TagAdd => return self.tag_add(),
             Message::TagRemove(t) => return self.tag_remove(&t),
@@ -1185,7 +1231,9 @@ impl App {
             Message::PasteSlow => return self.paste_too_slow(),
             Message::Arrived(id, what) => return self.arrived(id, *what),
             Message::Scrap(m) => return self.on_thing(m),
-            Message::Dropped(paths) => return self.dropped(paths),
+            Message::Dropped(what) => return self.put_dropped(what),
+            Message::NewFromDrop(what) => return self.new_from_drop(what),
+            Message::NewFromPaste(what) => return self.new_from_paste(what),
             Message::TrashSelect(n) => {
                 self.x.trash_sel = Some(n);
                 self.load_trash_images();
@@ -1248,7 +1296,7 @@ impl App {
     }
 
     /// Ctrl+F. A narrow window opens its box over the list, which has to be drawn before it can take the keyboard.
-    fn open_search(&mut self) -> Task<Message> {
+    pub(super) fn open_search(&mut self) -> Task<Message> {
         if self.card_open() {
             let _ = self.close_card();
         }
@@ -1677,6 +1725,7 @@ impl App {
             return Task::none();
         }
         o.dirty = true;
+        self.follow_card_offer();
         self.schedule_save()
     }
 

@@ -10,6 +10,7 @@ For installing, building and known limits, see the [README](../README.md).
 - [Cards](#cards)
 - [Your own order](#your-own-order)
 - [Writing](#writing)
+- [Dragging things in](#dragging-things-in)
 - [Live cards](#live-cards)
 - [Organizing](#organizing)
 - [Deleting and restoring](#deleting-and-restoring)
@@ -40,13 +41,14 @@ Notes are kept in `Documents/Notes` unless you pick another folder in Settings (
 - Pinned notes come first, then the others. Search results are cards too.
 - Click a card to open the note over the others. Close it with Escape, the close button or a click beside it.
 - Enter opens the marked card. The arrow keys move from card to card.
-- Right-click a card for its menu. Drag it onto a folder to move it.
+- **⋯**, shown on the card you point at or have marked, or a right click, opens its menu: pin, rename, move, tags, delete and color, without opening the note.
+- Drag a card onto a folder to move it.
 - In a narrow window an open note fills the window, with a Back button.
 - Recently deleted and Conflicts are always shown as a list.
 
 ## Your own order
 
-**View > Newest first** shows the note changed last on top. **View > My order** keeps notes where you put them.
+**View > Newest first** shows the note changed last on top. A new color, tag or pin is no change to the text and leaves a note's date as it was. **View > My order** keeps notes where you put them.
 
 - Drag a note or card to another place. A line shows where it will land. This switches to My order.
 - Alt+Up and Alt+Down (or Ctrl+Up and Ctrl+Down) move the selected note.
@@ -60,7 +62,7 @@ Notes are kept in `Documents/Notes` unless you pick another folder in Settings (
 
 ## Writing
 
-Press Ctrl+N and type. The note saves a second after you stop. A new note is named after its first heading (a line starting with `# `).
+Press Ctrl+N and type. The note saves a second after you stop. A new note is named after its first heading (a line starting with `# `). If the name is taken, the file gets (1), then (2).
 
 A note looks finished while you write: there are no Markdown signs. Click in the text, or press Enter in the list, and write. The buttons above the note and the Format menu make text bold, or a line a heading or a list. Markdown that you type works too: `**bold**`, `# ` for a heading, `- ` for a list; one undo right after gives back the signs.
 
@@ -70,12 +72,33 @@ Ctrl+Shift+M shows the exact text of the note (**View > Markdown**), and brings 
 
 - **Checklists:** Ctrl+Shift+L makes a line a checklist item. Ctrl+Enter ticks it. Enter starts the next item.
 - **Links:** type `[[` or press Ctrl+K and pick a note. Clicking a link opens that note.
-- **Pictures:** paste with Ctrl+V, drop a file on the note, or use the picture button. The file is copied into the `attachments` folder, or the one your Obsidian settings name.
+- **Pictures:** paste with Ctrl+V, drag in a file or a picture from your web browser, or use the picture button. The file is copied into the `attachments` folder, or the one your Obsidian settings name.
+- **From another app:** drag a picture or text in. See [Dragging things in](#dragging-things-in).
+- **Open a picture:** double-click it. It opens in Previewer, or in your picture app when Previewer is not installed.
 - **Picture size:** drag the lower right corner. Double-click the corner for the normal size. The width is written in the note as `![[picture.png|300]]`, which Obsidian reads too; the picture file stays as it is.
-- **Tags:** write `#tag` in the text, or press Ctrl+T and add one. Removing a tag can be undone.
+- **Tags:** write `#tag` in the text, or press Ctrl+T and add one. **Tags…** in a note's right-click menu does it without opening the note. Removing a tag can be undone.
 - **Colors:** right-click a note, or press the round button above it. **+** makes a color of your own; the last six stay. The color is a line in the note's file, such as `color: green`.
 
 If another program changes the open note, the app shows the new text. If you were typing at that moment, both changes are combined, or the other version is kept as a second note named `(conflict …)`.
+
+## Dragging things in
+
+Drop it on the open note to add it there. Drop it on the cards, the list or the empty page to start a new note with it. The place that takes the drop is outlined while you drag.
+
+Copy and paste works the same way: Ctrl+V adds to the open note, and starts a new note when none is open. With nothing on the clipboard it says so.
+
+| From | What you get |
+|---|---|
+| Google Photos or another web page, in Brave | The picture as the page shows it, with its file name |
+| A web page in Firefox | The picture, saved as a PNG named after the date |
+| Your file manager | The picture or sound file |
+| Any app | The text |
+
+- Chrome, Chromium and Edge work like Brave inside, so they should do the same. They have not been tried.
+- A website may show a smaller copy than the original. For the full size, download the picture and drag in the file.
+- A link becomes its address. Jotmark does not fetch anything from it.
+- The other way round: drag a note from the list or the cards into another app to put its text there, as Markdown or plain text.
+- Drag a picture out of an open note to give its file to another app. A small copy follows the pointer. The note keeps it.
 
 ## Live cards
 
@@ -92,6 +115,10 @@ Other apps can offer cards too. [Scrap](https://github.com/kuiperbelt-dev/scrap)
 ## Organizing
 
 Pinned notes (Ctrl+D) stay at the top of the list. Ctrl+F (**Search…** in the Edit menu) searches the titles and text of all notes. F2 renames a note and updates the links to it.
+
+A desktop search that asks apps for matches, such as Sextant, finds your notes too, also while Jotmark is closed: up to
+ten, each with its title and the matching line. A result opens its note. A change you have just typed is found after it
+is saved, a second after you pause.
 
 ### Folders
 
@@ -140,16 +167,28 @@ You can import again, from the same export or a new one. Only notes that are not
 
 ## Syncing
 
-Jotmark can keep your notes folder the same as a folder on a WebDAV server, such as Nextcloud. Do this on each computer and they share the notes. A phone app that reads the same server folder sees them too.
+Jotmark can keep your notes folder the same as a folder in Google Drive, or on a WebDAV server such as Nextcloud. Do this on each computer and they share the notes. One account at a time, for one notes folder.
 
-### Setting it up
+### Google Drive
 
-![Sync settings](images/sync-settings.png)
+![Google Drive in the sync settings](images/sync-drive.png)
+
+1. Open Settings (Ctrl+,). Under Sync, choose **Google Drive** and press **Connect**.
+2. Sign in on the page your browser opens and give access. When it says **Google Drive is connected**, go back to Jotmark. **Cancel** stops the wait.
+
+- Your notes go in the folder `Jotmark` in My Drive. You may rename it.
+- Jotmark sees only the files it made. A file added to the folder from the Drive website or another app does not sync.
+- The sign-in is kept in your system keyring.
+- Two files with one name in Drive become `Title.md` and `Title (1).md`.
+
+### Nextcloud or another server
+
+![Server sync settings](images/sync-settings.png)
 
 For Nextcloud:
 
 1. Make an app password for Jotmark. In Nextcloud in your browser, click your picture at the top right, choose **Personal settings**, then **Security**. At the bottom of the page, type a name such as `Jotmark` and press **Create new app password**. Nextcloud shows a user name and a password.
-2. In Jotmark, open Settings (Ctrl+,). Under Sync, fill in:
+2. In Jotmark, open Settings (Ctrl+,). Under Sync, choose **Nextcloud or another server (WebDAV)** and fill in:
    - **Server address:** your Nextcloud's address, such as `cloud.example.org`. The address from your browser works too.
    - **User name:** the one Nextcloud showed with the app password. It may not be your email address.
    - **App password:** the password Nextcloud showed.
@@ -159,11 +198,13 @@ Your notes go in the folder `Notes` in Nextcloud, which is made if it is missing
 
 For any other WebDAV server, type the full address of the folder. The address must use `https://`, and must not contain the user name or password.
 
-Tested with Nextcloud 35, Apache and rclone.
+Tested with Nextcloud 35, Apache and rclone. A phone app that reads the same server folder sees your notes too.
 
-The app syncs a moment after you save, and every half minute, while its window is open. The sidebar shows whether it is synced, offline or waiting. Changes made while offline go up when the server is reachable again. Files and folders whose names start with a dot are not synced. After you rename or move a folder, the old one can stay on the server, empty.
+### While it syncs
 
-**Remove account** stops syncing. Your files stay on this computer and on the server. A toast offers Undo for a few seconds.
+The app syncs a moment after you save, and every half minute, while its window is open. The sidebar shows whether it is synced, offline or waiting; its arrows turn while a sync runs. Synced notes keep their dates on your other computers. Changes made while offline go up when Google Drive or the server is reachable again. Files and folders whose names start with a dot are not synced. After you rename or move a folder, the old one can stay on the other side, empty.
+
+**Remove account** stops syncing. Your files stay on this computer and in Google Drive or on the server. A toast offers Undo for a few seconds.
 
 ### When a note changed in two places
 
@@ -192,18 +233,19 @@ A note you delete is deleted on the other side at the next sync. If a sync would
 
 ### Where deleted files go
 
-- A note deleted on the server moves to Recently deleted on your computers.
-- A note you delete on a computer moves, on the server, into a hidden `.notes-trash` folder inside the synced folder. It stays there for 30 days. Restore it with your server's file manager. Some servers cannot move files; on those the file is deleted outright.
+- A note deleted in Google Drive or on the server moves to Recently deleted on your computers.
+- With Google Drive, a note you delete on a computer moves to the trash in Drive.
+- With a server, a note you delete on a computer moves into a hidden `.notes-trash` folder inside the synced folder. It stays there for 30 days. Restore it with your server's file manager. Some servers cannot move files; on those the file is deleted outright.
 
 ### An empty or missing folder
 
 A notes folder that was renamed, moved or is on a drive that is not connected is not made again. The window says **The notes folder is missing** until the folder is back or you choose another.
 
-If the notes folder is empty, for example because its drive is not connected, sync stops and asks. Connect the drive and press **Try again**, or press **Download notes** to fill the folder from the server.
+If the notes folder is empty, for example because its drive is not connected, sync stops and asks. Connect the drive and press **Try again**, or press **Download notes** to fill the folder again.
 
 ### Restoring from a backup
 
-If the server folder or your notes folder is put back from an older backup, sync stops and asks. **Merge both sides** combines the two sides: nothing is deleted, and notes that differ get a conflict copy.
+If the folder in Google Drive or on the server, or your notes folder, is put back from an older backup, sync stops and asks. **Merge both sides** combines the two sides: nothing is deleted, and notes that differ get a conflict copy.
 
 ![Sync asking after a restore](images/sync-asks.png)
 
@@ -223,7 +265,7 @@ The same list is in the app under View > Keyboard shortcuts….
 | Ctrl+T | Tags |
 | Ctrl+Z | Undo |
 | Ctrl+Shift+Z, Ctrl+Y | Redo |
-| Ctrl+V | Paste text or a picture |
+| Ctrl+V | Paste text, a picture or a copied file |
 | Ctrl+K | Link to a note |
 | Ctrl+Shift+L | Checklist item |
 | Ctrl+Enter | Tick or untick an item |
@@ -247,17 +289,21 @@ outdents it; press Esc, then Tab, to leave the text.
 | `cosmic-ext-jotmark` | Open the window |
 | `cosmic-ext-jotmark --vault FOLDER` | Open another folder for this run |
 | `cosmic-ext-jotmark quick-note` | Open Quick Note |
+| `cosmic-ext-jotmark add TEXT...` | Save the words as a new note, with no window |
+| `cosmic-ext-jotmark add` | The same with the text from standard input |
 | `cosmic-ext-jotmark keys install` | Bind Super+Alt+N (`--replace` takes it from something else) |
 | `cosmic-ext-jotmark keys remove` | Put the key back as it was |
 | `cosmic-ext-jotmark keys status` | Say what the key does |
+
+`add` saves where Quick Note does, names the file the same way and never writes over a note. It prints the note's path. With no text, or when the note cannot be written, it says why and ends with 1. `--vault FOLDER` before `add` picks the folder.
 
 ## Troubleshooting
 
 **A note does not show up.** Only files ending in `.md` are notes, and names starting with a dot are skipped.
 
-**Sync says Signed out.** The server no longer takes your app password, for example because you removed it on the server. Make a new one, press **Sign in…** (at the bottom of the sidebar, or in Settings under Sync), and type it. Your notes are not copied again. If the user name or address was wrong, remove the account and connect again.
+**Sync says Signed out.** With Google Drive, press **Sign in…** and sign in again in the browser. With a server, it no longer takes your app password, for example because you removed it on the server. Make a new one, press **Sign in…** (at the bottom of the sidebar, or in Settings under Sync), and type it. Your notes are not copied again. If the user name or address was wrong, remove the account and connect again.
 
-**Sync says some files did not sync.** Settings lists each one with the reason, such as a full or locked server.
+**Sync says some files did not sync.** Settings lists each one with the reason, such as a full Drive, or a full or locked server.
 
 **Sync is paused.** Press **Sync now** to see the question again.
 
