@@ -34,6 +34,8 @@ fn reopen(app: &mut App) {
 fn connected(stub: &Stub) -> (tempfile::TempDir, App) {
     let (dir, mut app) = app();
     app.s.inline = true;
+    // The saved settings are shared, and may hold the account of a test that runs beside this one.
+    (app.config.sync_drive, app.config.sync_vault) = (false, String::new());
     app.x.google = Some(stub.google());
     sign_in(&mut app);
     assert!(matches!(app.s.status, Some(Status::Synced(_))));
