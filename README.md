@@ -1,37 +1,33 @@
-<img src="res/dev.kuiperbelt.Jotmark.svg" alt="" width="96" align="right">
+<img src="https://raw.githubusercontent.com/kuiperbelt-dev/cosmic-ext-jotmark/main/res/dev.kuiperbelt.Jotmark.svg" alt="" width="96" align="right">
 
 # Jotmark
 
 A notes app that keeps your notes as Markdown files in a normal folder. Imports from Google Keep and syncs with Nextcloud or another WebDAV server.
 
-[Manual](docs/MANUAL.md) · [kuiperbelt.dev/jotmark](https://kuiperbelt.dev/jotmark/) · [What's new](CHANGELOG.md)
+[Manual](https://github.com/kuiperbelt-dev/cosmic-ext-jotmark/blob/main/docs/MANUAL.md) · [kuiperbelt.dev/jotmark](https://kuiperbelt.dev/jotmark/) · [What's new](https://github.com/kuiperbelt-dev/cosmic-ext-jotmark/blob/main/CHANGELOG.md)
 
-![The Jotmark window with folders and tags, a list of notes, and an open note with a table and checkboxes](docs/images/main.png)
+![The Jotmark window with folders and tags, a list of notes, and an open note with a table and checkboxes](https://raw.githubusercontent.com/kuiperbelt-dev/cosmic-ext-jotmark/main/docs/images/main.png)
 
 The files are Markdown, which is plain text with a few signs for headings, lists and links. Obsidian can open the same folder.
 
 View your notes as a list or as cards, give them colors, and put them in the order you like. Copy a reminder in [Listastic](https://github.com/kuiperbelt-dev/cosmic-ext-listastic) and paste it into a note: it stays live, so you can check it off there or here. Other apps can offer such cards too; [Scrap](https://github.com/kuiperbelt-dev/scrap) says how.
 
-![Notes shown as cards in several colors](docs/images/cards.png)
+![Notes shown as cards in several colors](https://raw.githubusercontent.com/kuiperbelt-dev/cosmic-ext-jotmark/main/docs/images/cards.png)
 
 ## Install
 
-Add my package source once, and you get updates with the rest of your system:
+For Pop!_OS, Ubuntu 24.04 or newer, Debian 13, and Fedora 44 and 45, on 64-bit Intel and AMD processors. Jotmark is made for COSMIC. Syncing needs a keyring for your password, such as GNOME Keyring.
+
+On Pop!_OS, Ubuntu and Debian, add my package source once, and you get updates with the rest of your system:
 
 ```sh
-curl -LO https://apt.kuiperbelt.dev/kuiperbelt-archive.deb
+wget https://apt.kuiperbelt.dev/kuiperbelt-archive.deb
 sudo apt install ./kuiperbelt-archive.deb
 sudo apt update
 sudo apt install cosmic-ext-jotmark
 ```
 
 After that all my apps are in COSMIC Store too.
-
-If you'd rather not add it, download the `.deb` from the [releases page](https://github.com/kuiperbelt-dev/cosmic-ext-jotmark/releases), open a terminal in the folder it's in, and run:
-
-```sh
-sudo apt install ./cosmic-ext-jotmark_*_amd64.deb
-```
 
 On Fedora:
 
@@ -41,13 +37,13 @@ sudo curl -Lo /etc/yum.repos.d/kuiperbelt.repo \
 sudo dnf install cosmic-ext-jotmark
 ```
 
-It's for Pop!_OS, Ubuntu 24.04 or newer, Debian 13, and Fedora 44 and 45, on 64-bit Intel and AMD processors. Jotmark is made for COSMIC. Syncing needs a keyring for your password, such as GNOME Keyring.
+To install without the package source, download the `.deb` from the [releases page](https://github.com/kuiperbelt-dev/cosmic-ext-jotmark/releases), open a terminal in that folder and run `sudo apt install ./cosmic-ext-jotmark_*_amd64.deb`. The Fedora `.rpm` is on the same page.
 
 ## First steps
 
 Press Ctrl+N and type. The note saves itself, and is named after its first line. The first time, Jotmark also offers Super+Alt+N for Quick Note, a small window for writing something down from anywhere.
 
-To sync with Nextcloud, make an app password there under **Personal settings > Security**. Then open Jotmark's settings and enter the address (like `cloud.example.org`), your user name and that password. The manual has [every step](docs/MANUAL.md#syncing), and [the way from Google Keep](docs/MANUAL.md#importing-from-google-keep).
+To sync with Nextcloud, make an app password there under **Personal settings > Security**. Then open Jotmark's settings and enter the address (like `cloud.example.org`), your user name and that password. The manual has [every step](https://github.com/kuiperbelt-dev/cosmic-ext-jotmark/blob/main/docs/MANUAL.md#syncing), and [the way from Google Keep](https://github.com/kuiperbelt-dev/cosmic-ext-jotmark/blob/main/docs/MANUAL.md#importing-from-google-keep).
 
 | Key | Does |
 |---|---|
@@ -63,7 +59,7 @@ To sync with Nextcloud, make an app password there under **Personal settings > S
 - Live cards of reminders need Listastic to be open.
 - One server account, for one notes folder. It syncs while the Jotmark window is open.
 - Google Keep is imported from an export, not synced.
-- If you restore the synced folder from a backup, read [this part of the manual](docs/MANUAL.md#restoring-from-a-backup) first.
+- If you restore the synced folder from a backup, read [this part of the manual](https://github.com/kuiperbelt-dev/cosmic-ext-jotmark/blob/main/docs/MANUAL.md#restoring-from-a-backup) first.
 - On an Apache server, if two computers upload the same note in the same instant, only the later one is kept.
 - English only.
 
@@ -92,26 +88,15 @@ just build-release
 sudo just install
 ```
 
-`tools/build-deb.sh` makes the `.deb`. Run it on Ubuntu 24.04 with Rust installed; it gets the rest with `apt`.
-
-There is also a Flatpak manifest:
-
-```sh
-flatpak-builder --user --install --force-clean --install-deps-from=flathub \
-  target/flatpak flatpak/dev.kuiperbelt.Jotmark.yml
-```
-
-After a change to `Cargo.lock`, make a new `flatpak/cargo-sources.json` with [flatpak-cargo-generator](https://github.com/flatpak/flatpak-builder-tools/tree/master/cargo).
-
 ## Feedback and contributing
 
 My apps don't phone home, so I only know what you tell me. What broke, what's missing, what gets on your nerves? [Send feedback](https://kuiperbelt.dev/feedback/) or open an [issue](https://github.com/kuiperbelt-dev/cosmic-ext-jotmark/issues). Tell me if you like something, too.
 
-If you like to tinker, it's all here. Take Jotmark apart, build your own version, send me a pull request. [docs/DESIGN.md](docs/DESIGN.md) explains how it works inside.
+If you like to tinker, it's all here. Take Jotmark apart, build your own version, send me a pull request. [docs/DESIGN.md](https://github.com/kuiperbelt-dev/cosmic-ext-jotmark/blob/main/docs/DESIGN.md) explains how it works inside.
 
 ## License
 
-[GPL-3.0-or-later](LICENSE). The package includes some GPL-3.0-only code from COSMIC, so the package as a whole is GPL-3.0. [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) lists everything built into it.
+[GPL-3.0-or-later](https://github.com/kuiperbelt-dev/cosmic-ext-jotmark/blob/main/LICENSE). The package includes some GPL-3.0-only code from COSMIC, so the package as a whole is GPL-3.0. [THIRD-PARTY-LICENSES.md](https://github.com/kuiperbelt-dev/cosmic-ext-jotmark/blob/main/THIRD-PARTY-LICENSES.md) lists everything built into it.
 
 COSMIC is a trademark of System76, Inc. Jotmark is an independent project and is not affiliated with or endorsed by System76.
 
